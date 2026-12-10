@@ -1,0 +1,394 @@
+//! The `vael:realm/docker` host module.
+//!
+//! A thin, typed facade over [`neotales_docker`]. Secret handles inside
+//! container environment values are materialized in Rust before the Engine API
+//! request is built; every operation records a telemetry span.
+
+use std::sync::Arc;
+
+use neotales_docker::{
+    ContainerCreateOptions, DockerClient, Endpoint, ImagePullOptions, NetworkCreateOptions,
+    VolumeCreateOptions,
+};
+use serde_json::Value;
+use vaeljs_lite_core::{HostError, HostModule, HostValue};
+use vrealm_core::TelemetryEvent;
+
+use crate::convert::{host_to_json, json_to_host};
+use crate::host::RealmHostState;
+
+const NATIVE: &str = "vael:realm/docker";
+
+const OPERATIONS: &[&str] = &[
+    "listContainers",
+    "inspectContainer",
+    "createContainer",
+    "startContainer",
+    "stopContainer",
+    "removeContainer",
+    "listNetworks",
+    "createNetwork",
+    "removeNetwork",
+    "listVolumes",
+    "inspectVolume",
+    "createVolume",
+    "removeVolume",
+    "pullImage",
+];
+
+/// Builds the `vael:realm/docker` module.
+pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
+    let mut module = HostModule::new(NATIVE);
+    for operation in OPERATIONS {
+        module = add(module, operation, &state);
+    }
+    module.with_esm_wrapper(ESM_WRAPPER)
+}
+
+fn add(module: HostModule, operation: &'static str, state: &Arc<RealmHostState>) -> HostModule {
+    let state = Arc::clone(state);
+    module.with_async_fn(operation, move |_ctx, args| {
+        let state = Arc::clone(&state);
+        async move { dispatch(state.as_ref(), operation, args).await }
+    })
+}
+
+async fn dispatch(
+    state: &RealmHostState,
+    operation: &str,
+    args: Vec<HostValue>,
+) -> Result<HostValue, HostError> {
+    let started = std::time::Instant::now();
+    state.telemetry.record(TelemetryEvent::SpanStart {
+        name: format!("docker.{operation}"),
+        attributes: presentation(operation),
+    });
+    let result = run(state, operation, args).await;
+    state.telemetry.record(TelemetryEvent::SpanEnd {
+        name: format!("docker.{operation}"),
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ok: result.is_ok(),
+        error: result.as_ref().err().map(|error| error.message.clone()),
+        attributes: presentation(operation),
+    });
+    result
+}
+
+async fn run(
+    state: &RealmHostState,
+    operation: &str,
+    args: Vec<HostValue>,
+) -> Result<HostValue, HostError> {
+    match operation {
+        "listContainers" => {
+            let options = options_at(&args, 0)?;
+            let client = connect(options.as_ref())?;
+            let containers = client
+                .list_containers_with_options(None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &containers)
+        }
+        "inspectContainer" => {
+            let id = string_arg(state, &args, 0, "inspectContainer(id)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let value = client
+                .inspect_container(&id)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(json_to_host(&value))
+        }
+        "createContainer" => {
+            let raw = options_at(&args, 0)?.unwrap_or(Value::Null);
+            let materialized = state
+                .resolve_value(&raw)
+                .map_err(|message| HostError::with_code("DOCKER_SECRET", message))?;
+            let client = connect(Some(&materialized))?;
+            let options = create_options(&materialized)?;
+            let result = client
+                .create_container(options)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &result)
+        }
+        "startContainer" => {
+            let id = string_arg(state, &args, 0, "startContainer(id)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            client
+                .start_container(&id)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
+        }
+        "stopContainer" => {
+            let id = string_arg(state, &args, 0, "stopContainer(id)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            client
+                .stop_container(&id, None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
+        }
+        "removeContainer" => {
+            let id = string_arg(state, &args, 0, "removeContainer(id)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            client
+                .remove_container(&id, None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
+        }
+        "listNetworks" => {
+            let client = connect(options_at(&args, 0)?.as_ref())?;
+            let networks = client
+                .list_networks(None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &networks)
+        }
+        "createNetwork" => {
+            let options = options_at(&args, 0)?.unwrap_or(Value::Null);
+            let client = connect(Some(&options))?;
+            let name = options
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| HostError::type_error("createNetwork requires a `name`"))?;
+            let mut create = NetworkCreateOptions::new(name);
+            if let Some(driver) = options.get("driver").and_then(Value::as_str) {
+                create.driver = Some(driver.to_owned());
+            }
+            let result = client
+                .create_network(create)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &result)
+        }
+        "removeNetwork" => {
+            let name = string_arg(state, &args, 0, "removeNetwork(name)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            client
+                .remove_network(&name)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
+        }
+        "listVolumes" => {
+            let client = connect(options_at(&args, 0)?.as_ref())?;
+            let volumes = client
+                .list_volumes(None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &volumes)
+        }
+        "inspectVolume" => {
+            let name = string_arg(state, &args, 0, "inspectVolume(name)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let volume = client
+                .inspect_volume(&name)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &volume)
+        }
+        "createVolume" => {
+            let options = options_at(&args, 0)?.unwrap_or(Value::Null);
+            let client = connect(Some(&options))?;
+            let mut create = VolumeCreateOptions::new();
+            if let Some(name) = options.get("name").and_then(Value::as_str) {
+                create = create.with_name(name);
+            }
+            if let Some(driver) = options.get("driver").and_then(Value::as_str) {
+                create.driver = Some(driver.to_owned());
+            }
+            let volume = client
+                .create_volume(create)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            to_host(state, &volume)
+        }
+        "removeVolume" => {
+            let name = string_arg(state, &args, 0, "removeVolume(name)")?;
+            let client = connect(options_at(&args, 1)?.as_ref())?;
+            client
+                .remove_volume(&name, None)
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
+        }
+        "pullImage" => {
+            let image = string_arg(state, &args, 0, "pullImage(image)")?;
+            let options = options_at(&args, 1)?.unwrap_or(Value::Null);
+            let client = connect(Some(&options))?;
+            let pull = ImagePullOptions {
+                tag: options
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                platform: options
+                    .get("platform")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let mut stream = client.pull_image(&image, Some(pull));
+            let mut events = Vec::new();
+            while let Some(item) = stream.next().await {
+                let event = item.map_err(|error| docker_error(state, &error))?;
+                events.push(serde_json::to_value(&event).unwrap_or(Value::Null));
+                if events.len() >= 256 {
+                    break;
+                }
+            }
+            Ok(json_to_host(&serde_json::json!({
+                "pulled": true,
+                "events": events,
+            })))
+        }
+        other => Err(HostError::with_code(
+            "DOCKER_OP",
+            format!("unsupported docker operation `{other}`"),
+        )),
+    }
+}
+
+fn connect(options: Option<&Value>) -> Result<DockerClient, HostError> {
+    let host = options
+        .and_then(|value| value.get("host"))
+        .and_then(Value::as_str);
+    match host {
+        Some(host) => {
+            let endpoint = Endpoint::parse(host)
+                .map_err(|error| HostError::with_code("DOCKER_ENDPOINT", error.to_string()))?;
+            DockerClient::connect_endpoint(&endpoint)
+                .map_err(|error| HostError::with_code("DOCKER_CONNECT", error.to_string()))
+        }
+        None => DockerClient::connect_defaults()
+            .map_err(|error| HostError::with_code("DOCKER_CONNECT", error.to_string())),
+    }
+}
+
+fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {
+    let Some(object) = value.as_object() else {
+        return Err(HostError::type_error(
+            "createContainer requires an options object",
+        ));
+    };
+    let image = object
+        .get("image")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HostError::type_error("createContainer requires an `image`"))?
+        .to_owned();
+    let mut options = ContainerCreateOptions {
+        image,
+        ..ContainerCreateOptions::default()
+    };
+    if let Some(name) = object.get("name").and_then(Value::as_str) {
+        options.name = Some(name.to_owned());
+    }
+    if let Some(hostname) = object.get("hostname").and_then(Value::as_str) {
+        options.hostname = Some(hostname.to_owned());
+    }
+    if let Some(user) = object.get("user").and_then(Value::as_str) {
+        options.user = Some(user.to_owned());
+    }
+    if let Some(working_dir) = object.get("workingDir").and_then(Value::as_str) {
+        options.working_dir = Some(working_dir.to_owned());
+    }
+    if let Some(cmd) = object.get("cmd").and_then(Value::as_array) {
+        options.command = cmd
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+    }
+    if let Some(exposed) = object.get("exposedPorts").and_then(Value::as_array) {
+        options.exposed_ports = exposed
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+    }
+    if let Some(env) = object.get("env") {
+        options.environment = environment(env);
+    }
+    if let Some(labels) = object.get("labels").and_then(Value::as_object) {
+        options.labels = labels
+            .iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned())))
+            .collect();
+    }
+    Ok(options)
+}
+
+fn environment(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, text)| {
+                let rendered = text.as_str().unwrap_or_default();
+                format!("{key}={rendered}")
+            })
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn options_at(args: &[HostValue], index: usize) -> Result<Option<Value>, HostError> {
+    match args.get(index) {
+        None | Some(HostValue::Null | HostValue::Undefined) => Ok(None),
+        Some(HostValue::Object(_)) => host_to_json(&args[index])
+            .map(Some)
+            .map_err(|message| HostError::with_code("DOCKER_INVALID", message)),
+        Some(_) => Ok(None),
+    }
+}
+
+fn string_arg(
+    state: &RealmHostState,
+    args: &[HostValue],
+    index: usize,
+    operation: &str,
+) -> Result<String, HostError> {
+    match args.get(index) {
+        Some(HostValue::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
+        _ => Err(HostError::with_code(
+            "DOCKER_INVALID",
+            state.scrub(&format!("{operation} requires a non-empty string")),
+        )),
+    }
+}
+
+fn to_host<T: serde::Serialize>(state: &RealmHostState, value: &T) -> Result<HostValue, HostError> {
+    serde_json::to_value(value)
+        .map(|value| json_to_host(&value))
+        .map_err(|error| HostError::with_code("DOCKER_SERIALIZE", state.scrub(&error.to_string())))
+}
+
+fn docker_error(state: &RealmHostState, error: &neotales_docker::Error) -> HostError {
+    HostError::with_code("DOCKER_ERROR", state.scrub(&error.to_string()))
+}
+
+fn presentation(operation: &str) -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([("docker.op".to_owned(), operation.to_owned())])
+}
+
+const ESM_WRAPPER: &str = r#"
+import * as native from "vael-host-native:vael:realm/docker";
+
+export const docker = {
+    listContainers: (opts) => native.listContainers(opts),
+    inspectContainer: (id, opts) => native.inspectContainer(id, opts),
+    createContainer: (opts) => native.createContainer(opts),
+    startContainer: (id, opts) => native.startContainer(id, opts),
+    stopContainer: (id, opts) => native.stopContainer(id, opts),
+    removeContainer: (id, opts) => native.removeContainer(id, opts),
+    listNetworks: (opts) => native.listNetworks(opts),
+    createNetwork: (opts) => native.createNetwork(opts),
+    removeNetwork: (name, opts) => native.removeNetwork(name, opts),
+    listVolumes: (opts) => native.listVolumes(opts),
+    inspectVolume: (name, opts) => native.inspectVolume(name, opts),
+    createVolume: (opts) => native.createVolume(opts),
+    removeVolume: (name, opts) => native.removeVolume(name, opts),
+    pullImage: (image, opts) => native.pullImage(image, opts),
+};
+"#;

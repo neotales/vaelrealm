@@ -1,0 +1,58 @@
+[package]
+name = "vrealm-js"
+description = "QuickJS host modules and the two-phase plan/apply engine for Vaelrealm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+vrealm-core = { path = "../vrealm-core" }
+vrealm-state = { path = "../vrealm-state" }
+vaeljs-lite-core = { path = "../../../vaeljs/vaeljs-lite-core", features = [
+    "tokio-reactor",
+    "typescript",
+    "remote",
+    "npm",
+] }
+neotales-docker = { path = "../../../rs/docker/engine" }
+neotales-resilience = { path = "../../../rs/retry/resilience" }
+neotales-resilience-http = { path = "../../../rs/retry/resilience-http" }
+neotales-dbapi = { path = "../../../rs/db/dbapi" }
+neotales-dbapi-postgres = { path = "../../../rs/db/dbapi-postgres" }
+neotales-vaults = { path = "../../../rs/vaults", features = [
+    "local-json",
+    "age-json",
+    "aws",
+    "azure",
+] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+    "http2",
+    "charset",
+] }
+tokio = { version = "1", features = [
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+vrealm-core = { path = "../vrealm-core" }
+vrealm-state = { path = "../vrealm-state" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

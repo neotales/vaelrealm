@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vrealm-core", "crates/vrealm-state"]
+members = ["crates/vrealm-core", "crates/vrealm-state", "crates/vrealm-js"]
 
 [workspace.package]
 version = "0.0.0-alpha.0"
