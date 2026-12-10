@@ -16,7 +16,7 @@ interface Definition<P> {
   replace?: (keyof P & string)[];
   normalize?(json: State, inputs: P): State | Promise<State>;
   lookup?(inputs: P): Promise<State | null>;
-  update?(inputs: P): { path?: string; method?: "PATCH" | "PUT"; json: unknown };
+  update?(inputs: P): { path?: string; method?: "PATCH" | "PUT" | "POST"; json: unknown } | Promise<{ path?: string; method?: "PATCH" | "PUT" | "POST"; json: unknown }>;
   remove?(inputs: P): Promise<void>;
 }
 
@@ -26,6 +26,7 @@ function object(json: unknown): State {
   return json as State;
 }
 
+/** Register a REST resource with allowlisted outputs and managed-field drift detection. */
 export function restResource<P extends RestProps>(fqn: string, type: string, props: P, def: Definition<P>) {
   const state = async (json: unknown, inputs: P) => {
     const result = def.normalize ? await def.normalize(object(json), inputs) : object(json);
@@ -81,7 +82,7 @@ export function restResource<P extends RestProps>(fqn: string, type: string, pro
       const mutable = def.fields.filter((field) => !def.replace?.includes(field));
       if (!mutable.some((field) => inputs[field] !== undefined))
         return { outputs: await state(existing, inputs) };
-      const spec = def.update!(inputs);
+      const spec = await def.update!(inputs);
       const response = await request(inputs, def.service, spec.path ?? def.path(inputs), { method: spec.method ?? "PATCH", json: spec.json });
       return { outputs: await state(response.json, inputs) };
     } : undefined,
@@ -94,5 +95,7 @@ export function restResource<P extends RestProps>(fqn: string, type: string, pro
   });
 }
 
+/** Encode a project's canonical REST prefix. */
 export const projectPath = (p: GcpConfig, version = "v1") => `/${version}/projects/${encodeURIComponent(p.project)}`;
+/** Encode a regional resource's canonical REST prefix. */
 export const locationPath = (p: GcpConfig & { location: string }, version = "v1") => `${projectPath(p, version)}/locations/${encodeURIComponent(p.location)}`;
