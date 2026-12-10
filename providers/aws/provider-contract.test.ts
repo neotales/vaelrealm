@@ -17,6 +17,94 @@ interface Definition {
 interface Response { status: number; ok: boolean; json: unknown; text: string; headers: Record<string, string>; notModified: boolean }
 const response = (json: unknown = {}, status = 200, text = ""): Response => ({ status, ok: status >= 200 && status < 300, json, text, headers: {}, notModified: false });
 
+test("AWS wave two: EC2 Describe reads are GET and mutations remain POST", async () => {
+  const body = "<vpcId>vpc-test</vpcId><cidrBlock>10.0.0.0/16</cidrBlock><tagSet><item><key>Name</key><value>remote</value></item></tagSet>";
+  const f = await fixture("./ec2.ts", async () => response(null, 200, body));
+  try {
+    const inputs = { region: "us-east-1", cidrBlock: "10.0.0.0/16", name: "desired" };
+    f.loaded.vpc("fixture", inputs);
+    const read = await f.def().read({ inputs, state: { id: "vpc-test" }, etag: "" });
+    assert.equal(read.outputs?.name, "remote", "reads must not echo desired tags");
+    assert.equal(f.calls[0].method, "GET");
+    assert.match(String(f.calls[0].url), /Action=DescribeVpcs/);
+    await f.def().create({ inputs, state: null, etag: "" });
+    assert.equal(f.calls[1].method, "POST");
+    assert.match(String(f.calls[1].body), /Action=CreateVpc/);
+    assert.equal(f.calls[2].method, "POST");
+    assert.match(String(f.calls[2].body), /Action=CreateTags/);
+  } finally { f.close(); }
+});
+
+test("AWS wave two: ECS and Cognito JSON Describe reads opt into read-only authority", async () => {
+  for (const [file, symbol, inputs, state, body, target] of [
+    ["ecs.ts", "ecsCluster", { name: "worker" }, {}, { clusters: [{ clusterName: "worker", clusterArn: "arn:cluster", status: "ACTIVE" }], failures: [] }, "AmazonEC2ContainerServiceV20141113.DescribeClusters"],
+    ["ecs.ts", "ecsTaskDefinition", { family: "worker", containerDefinitions: [] }, { arn: "arn:task" }, { taskDefinition: { family: "worker", taskDefinitionArn: "arn:task", status: "ACTIVE", containerDefinitions: [] } }, "AmazonEC2ContainerServiceV20141113.DescribeTaskDefinition"],
+    ["ecs.ts", "ecsService", { name: "worker", cluster: "cluster", taskDefinition: "arn:task", desiredCount: 0 }, {}, { services: [{ serviceName: "worker", serviceArn: "arn:service", clusterArn: "arn:cluster", taskDefinition: "arn:task", desiredCount: 0, status: "ACTIVE" }], failures: [] }, "AmazonEC2ContainerServiceV20141113.DescribeServices"],
+    ["cognito.ts", "cognitoUserPool", { name: "pool" }, { id: "pool-id" }, { UserPool: { Id: "pool-id", Arn: "arn:pool", Name: "pool", MfaConfiguration: "OFF" } }, "AWSCognitoIdentityProviderService.DescribeUserPool"],
+    ["cognito.ts", "cognitoUserPoolClient", { userPoolId: "pool-id", name: "public" }, { id: "client-id" }, { UserPoolClient: { ClientId: "client-id", UserPoolId: "pool-id", ClientName: "public", ClientSecret: "must-not-escape" } }, "AWSCognitoIdentityProviderService.DescribeUserPoolClient"],
+  ] as const) {
+    const f = await fixture(`./${file}`, async () => response(body));
+    try {
+      const props = { ...inputs, region: "us-east-1" };
+      f.loaded[symbol]("fixture", props);
+      const read = await f.def().read({ inputs: props, state, etag: "" });
+      assert.equal(read.exists, true);
+      assert.equal(f.calls[0].method, "POST");
+      assert.equal(f.calls[0].awsReadOnly, true);
+      assert.equal((f.calls[0].headers as Record<string, string>)["x-amz-target"], target);
+      assert.ok(!JSON.stringify(read).includes("must-not-escape"));
+    } finally { f.close(); }
+  }
+});
+
+test("AWS wave two: ECS HTTP-200 authorization failures are not absence", async () => {
+  const f = await fixture("./ecs.ts", async () => response({ clusters: [], failures: [{ reason: "ACCESS_DENIED" }] }));
+  try {
+    const inputs = { region: "us-east-1", name: "worker" };
+    f.loaded.ecsCluster("fixture", inputs);
+    await assert.rejects(f.def().read({ inputs, state: null, etag: "" }), /read failed/);
+  } finally { f.close(); }
+});
+
+test("AWS wave two: Route 53 escapes XML and normalizes zone IDs/names", async () => {
+  const f = await fixture("./route53.ts", async () => response(null, 200, "<HostedZone><Id>/hostedzone/ZTEST</Id><Name>example.test.</Name><Config><Comment>a &amp; b</Comment></Config></HostedZone>"));
+  try {
+    const inputs = { region: "us-east-1", name: "example.test", callerReference: "stable", comment: "a & b" };
+    f.loaded.hostedZone("fixture", inputs);
+    const created = await f.def().create({ inputs, state: null, etag: "" });
+    assert.equal(created.outputs?.id, "ZTEST");
+    assert.equal(created.outputs?.comment, "a & b");
+    assert.match(String(f.calls[0].body), /a &amp; b/);
+    await f.def().read({ inputs, state: created.outputs!, etag: "" });
+    assert.equal(f.calls[1].method, "GET");
+    assert.match(String(f.calls[1].url), /hostedzone\/ZTEST$/);
+  } finally { f.close(); }
+});
+
+test("AWS wave two: Lambda reads are GET and outputs exclude code URLs/environment", async () => {
+  const f = await fixture("./lambda.ts", async () => response({ Configuration: { FunctionName: "worker", FunctionArn: "arn:function", Role: "arn:role", Runtime: "python3.12", Handler: "index.handler", CodeSha256: "digest", Environment: { Variables: { token: "must-not-escape" } } }, Code: { Location: "must-not-escape" } }));
+  try {
+    const inputs = { region: "us-east-1", name: "worker", role: "arn:role", runtime: "python3.12", handler: "index.handler", zipFile: "non-secret-source" };
+    f.loaded.lambdaFunction("fixture", inputs);
+    const read = await f.def().read({ inputs, state: null, etag: "" });
+    assert.equal(f.calls[0].method, "GET");
+    assert.ok(!JSON.stringify(read).includes("must-not-escape"));
+  } finally { f.close(); }
+});
+
+test("AWS wave two: Lambda autofix restores every observed configuration field and source", async () => {
+  const config = { FunctionName: "worker", FunctionArn: "arn:function", Role: "arn:role", Runtime: "python3.12", Handler: "index.handler", CodeSha256: "digest", Description: "managed" };
+  const f = await fixture("./lambda.ts", async () => response(config));
+  try {
+    const inputs = { region: "us-east-1", name: "worker", role: "arn:role", runtime: "python3.12", handler: "index.handler", zipFile: "non-secret-source", description: "managed" };
+    f.loaded.lambdaFunction("fixture", inputs);
+    await f.def().update({ inputs, state: { name: "worker" }, etag: "" });
+    assert.deepEqual(f.calls[0].json, { Role: inputs.role, Runtime: inputs.runtime, Handler: inputs.handler, Description: inputs.description });
+    assert.match(String(f.calls[1].url), /\/functions\/worker\/code$/);
+    assert.deepEqual(f.calls[1].json, { ZipFile: inputs.zipFile });
+  } finally { f.close(); }
+});
+
 /** Load real provider sources with only host imports replaced, so tests need no live credentials/daemon. */
 async function fixture(file: string, handler: (request: Record<string, unknown>) => Promise<Response> = async () => response(), docker: Record<string, unknown> = {}) {
   let definition: Definition;
