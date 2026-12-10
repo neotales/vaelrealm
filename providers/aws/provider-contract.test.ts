@@ -136,13 +136,20 @@ test("AWS JSON protocols: versioned targets and POST-only reads are not disguise
       ["ssm", "GetParameter", "AmazonSSM.GetParameter", "application/x-amz-json-1.1"],
       ["kms", "DescribeKey", "TrentService.DescribeKey", "application/x-amz-json-1.1"],
       ["secretsmanager", "DescribeSecret", "secretsmanager.DescribeSecret", "application/x-amz-json-1.1"],
+      ["logs", "DescribeLogGroups", "Logs_20140328.DescribeLogGroups", "application/x-amz-json-1.1"],
+      ["events", "DescribeRule", "AWSEvents.DescribeRule", "application/x-amz-json-1.1"],
+      ["ecr", "DescribeRepositories", "AmazonEC2ContainerRegistry_V20150921.DescribeRepositories", "application/x-amz-json-1.1"],
+      ["kinesis", "DescribeStreamSummary", "Kinesis_20131202.DescribeStreamSummary", "application/x-amz-json-1.1"],
     ]) {
-      await f.loaded.jsonRequest({ region: "us-east-1" }, service, operation, {});
+      await f.loaded.jsonRequest({ region: "us-east-1" }, service, operation, {}, { awsReadOnly: true });
       const call = f.calls.at(-1)!;
       assert.equal(call.method, "POST");
+      assert.equal(call.awsReadOnly, true);
       assert.equal((call.headers as Record<string, string>)["x-amz-target"], target);
       assert.equal((call.headers as Record<string, string>)["content-type"], contentType);
     }
+    await f.loaded.jsonRequest({ region: "us-east-1" }, "dynamodb", "CreateTable", {});
+    assert.equal(f.calls.at(-1)?.awsReadOnly, undefined);
   } finally { f.close(); }
 });
 

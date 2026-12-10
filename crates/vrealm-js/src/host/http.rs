@@ -75,6 +75,7 @@ struct RequestSpec {
     replayable: bool,
     max_attempts: u32,
     insecure: bool,
+    read_only: bool,
 }
 
 enum AttemptError {
@@ -99,10 +100,7 @@ async fn perform(state: &RealmHostState, args: Vec<HostValue>) -> Result<HostVal
         error.message = state.scrub(&error.message);
         error
     })?;
-    state.authorize_remote(matches!(
-        spec.method,
-        Method::GET | Method::HEAD | Method::OPTIONS
-    ))?;
+    state.authorize_remote(spec.read_only)?;
 
     let started = std::time::Instant::now();
     state.telemetry.record(TelemetryEvent::SpanStart {
@@ -232,6 +230,21 @@ fn build_spec(value: &Value) -> Result<RequestSpec, HostError> {
     // A body is always rewindable here because it is owned bytes, so the
     // resilience-http method classifier is the only gate.
     let replayable = may_retry_method(&method, true);
+    // The opt-in is not authority by itself. Classify the final, materialized
+    // target header, not the body or an unresolved secret handle. Load remains
+    // denied above, including otherwise read-only requests.
+    let aws_target_read_only = headers
+        .get("x-amz-target")
+        .map(|value| value.to_str().is_ok_and(aws_read_target));
+    let read_only = match method {
+        // Never let a mutating AWS target borrow a safe HTTP method's authority.
+        Method::GET | Method::HEAD | Method::OPTIONS => aws_target_read_only.unwrap_or(true),
+        Method::POST => {
+            object.get("awsReadOnly") == Some(&Value::Bool(true))
+                && aws_target_read_only == Some(true)
+        }
+        _ => false,
+    };
 
     Ok(RequestSpec {
         method,
@@ -243,7 +256,22 @@ fn build_spec(value: &Value) -> Result<RequestSpec, HostError> {
         replayable,
         max_attempts: max_retries.saturating_add(1),
         insecure,
+        read_only,
     })
+}
+
+fn aws_read_target(target: &str) -> bool {
+    let Some((service, action)) = target.split_once('.') else {
+        return false;
+    };
+    !service.is_empty()
+        && service
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && action.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && ["Describe", "Get", "List", "Head", "Check"]
+            .iter()
+            .any(|prefix| action.starts_with(prefix) && action.len() > prefix.len())
 }
 
 fn parse_auth(auth: &serde_json::Map<String, Value>) -> Result<Auth, HostError> {

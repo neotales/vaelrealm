@@ -19,7 +19,7 @@ marked Planned; loopback contracts do not promote experimental providers to M1.
 
 | Provider     | Transport                               | Auth                                                                     | Local Emulator / Test Strategy                                            | Priority Tier | Current Status                                            |
 |--------------|-----------------------------------------|--------------------------------------------------------------------------|---------------------------------------------------------------------------|---------------|-----------------------------------------------------------|
-| `aws`        | `vael:realm/http`                       | Synthetic SigV4 routing only; loopback Floci, no real AWS authentication | Floci AWS; standalone provider needs lifecycle qualification              | P0            | Experimental In-Repo                                      |
+| `aws`        | `vael:realm/http`                       | Synthetic SigV4 routing only; loopback Floci, no real AWS authentication | [12 services / 13 resources live-tested](floci-coverage.md)               | P0            | Narrow Floci-Qualified Surface                            |
 | `azure`      | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | Blob container loopback contract; Floci-AZ/live service unqualified       | P1            | Experimental In-Repo                                      |
 | `gcp`        | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | Storage bucket loopback contract; Floci-GCP/live service unqualified      | P1            | Experimental In-Repo                                      |
 | `cloudflare` | `vael:realm/http`                       | Bearer                                                                   | DNS/KV/R2 milestone mocks; Worker script/D1 loopback contracts            | P0            | Verified M1 for DNS/KV/R2; Worker/D1 experimental         |
@@ -117,8 +117,9 @@ marked Planned; loopback contracts do not promote experimental providers to M1.
   dropped. Other metadata must not contain secrets; historic leaked state/backups
   require separate handling.
 - ClickHouse SELECT reads use GET and obey plan's read-only guard; existence
-  reads do not detect definition drift. AWS POST-only JSON-RPC reads still fail
-  under that guard. RabbitMQ read projections may produce perpetual drift.
+  reads do not detect definition drift. AWS JSON-RPC reads require explicit
+  `awsReadOnly` plus a host-validated read-only `X-Amz-Target`. Generic POST and
+  mutating targets remain denied. RabbitMQ read projections may produce perpetual drift.
 - Existing milestone evidence is real Docker-backed Docker/Postgres/Floci AWS
   tests and Cloudflare/Proxmox loopback mocks. Standalone `aws` is not the
   Docker-backed `floci.aws` emulator resource.

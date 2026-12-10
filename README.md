@@ -14,6 +14,7 @@ Vaelrealm (`vrealm`) is a stateful infrastructure engine. It plans a resource gr
 ## Providers
 
 [Provider index](providers/README.md) · [Top providers catalog and roadmap](docs/top-providers.md)
+· [Live Floci coverage](docs/floci-coverage.md)
 
 - Cloud and virtualization: [AWS](providers/aws/README.md), [Azure](providers/azure/README.md), [GCP](providers/gcp/README.md), [Cloudflare](providers/cloudflare/README.md), [Proxmox](providers/proxmox/README.md), [Floci](providers/floci/README.md)
 - Containers: [Docker](providers/docker/README.md), [Kubernetes](providers/k8s/README.md)

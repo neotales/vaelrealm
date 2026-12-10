@@ -45,7 +45,7 @@ export function sqsQueue(fqn: string, props: SqsQueueProps) {
           attrs[key] = value;
       }
       const observed = Object.fromEntries(Object.keys(inputs.attributes ?? {}).filter((key) => key in attrs).map((key) => [key, attrs[key]]));
-      return { exists: true, outputs: { name: inputs.name, queueUrl, attributes: attrs }, observedInputs: { attributes: observed } };
+      return { exists: true, outputs: { name: inputs.name, queueUrl, attributes: inputs.attributes === undefined ? undefined : observed } };
     },
     async update({ inputs }) {
       const queueUrl = await getUrl(inputs); if (!queueUrl)

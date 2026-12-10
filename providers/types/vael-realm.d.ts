@@ -22,7 +22,7 @@ declare module "vael:realm" {
 }
 declare module "vael:realm/http" {
   import type { SecretRef } from "vael:realm";
-  export interface HttpRequestOptions { method?: string; url?: string; headers?: Record<string, string | SecretRef>; json?: unknown; body?: string; ifNoneMatch?: string; timeoutMs?: number; maxRetries?: number; insecureSkipVerify?: boolean; auth?: { type: "bearer"; token: string | SecretRef } | { type: "pveApiToken"; tokenId: string; secret: string | SecretRef } | { type: "basic"; username: string; password: string | SecretRef } }
+  export interface HttpRequestOptions { method?: string; url?: string; headers?: Record<string, string | SecretRef>; json?: unknown; body?: string; ifNoneMatch?: string; timeoutMs?: number; maxRetries?: number; insecureSkipVerify?: boolean; /** Allow POST in plan only with a read-only AWS X-Amz-Target action. Never permits load-time IO. */ awsReadOnly?: boolean; auth?: { type: "bearer"; token: string | SecretRef } | { type: "pveApiToken"; tokenId: string; secret: string | SecretRef } | { type: "basic"; username: string; password: string | SecretRef } }
   export interface HttpResponse { status: number; ok: boolean; notModified: boolean; headers: Record<string, string>; etag?: string; text: string; json: unknown }
   export const http: { request(opts: HttpRequestOptions): Promise<HttpResponse>; get(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; post(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; put(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; patch(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; del(url: string, opts?: HttpRequestOptions): Promise<HttpResponse> };
 }

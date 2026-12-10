@@ -21,7 +21,7 @@ export function secret(fqn: string, props: SecretProps) {
       return { outputs: { ...state(inputs, r.json), description: inputs.description } };
     },
     async read({ inputs }) {
-      const r = await jsonRequest(inputs, "secretsmanager", "DescribeSecret", { SecretId: inputs.name });
+      const r = await jsonRequest(inputs, "secretsmanager", "DescribeSecret", { SecretId: inputs.name }, { awsReadOnly: true });
       if (missing(r))
         return { exists: false }; requireOk(r);
       const outputs = state(inputs, r.json); return { exists: true, outputs, observedInputs: { description: outputs.description } };

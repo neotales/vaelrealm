@@ -44,6 +44,9 @@ Secret handles are unpredictable arena-scoped capabilities whose persistence cla
 cannot be changed by relabeling their JSON markers.
 
 HTTP never follows redirects automatically, including with `insecureSkipVerify`.
+AWS JSON-RPC POST reads require `awsReadOnly: true` and a valid `X-Amz-Target`
+whose action starts with `Describe`, `Get`, `List`, `Head` or `Check`. Generic and
+mutating POST requests remain forbidden in plan/drift; load forbids every request.
 Connect timeout is 10 seconds, the default total deadline is 30 seconds (including
 retries and body reads), and responses are limited to 16 MiB. `timeoutMs` must be
 a positive integer when supplied.

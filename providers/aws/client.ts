@@ -24,10 +24,10 @@ export async function request(config: AwsConfig, service: string, path: string, 
 }
 
 /** Issue an AWS JSON-protocol operation to an unsigned Floci endpoint. */
-export async function jsonRequest(config: AwsConfig, service: "sqs" | "secretsmanager" | "dynamodb" | "ssm" | "kms", operation: string, body: Record<string, unknown>): Promise<HttpResponse> {
-  const prefix = { sqs: "AmazonSQS", secretsmanager: "secretsmanager", dynamodb: "DynamoDB_20120810", ssm: "AmazonSSM", kms: "TrentService" }[service];
+export async function jsonRequest(config: AwsConfig, service: "sqs" | "secretsmanager" | "dynamodb" | "ssm" | "kms" | "logs" | "events" | "ecr" | "kinesis", operation: string, body: Record<string, unknown>, options: { awsReadOnly?: boolean } = {}): Promise<HttpResponse> {
+  const prefix = { sqs: "AmazonSQS", secretsmanager: "secretsmanager", dynamodb: "DynamoDB_20120810", ssm: "AmazonSSM", kms: "TrentService", logs: "Logs_20140328", events: "AWSEvents", ecr: "AmazonEC2ContainerRegistry_V20150921", kinesis: "Kinesis_20131202" }[service];
   const target = `${prefix}.${operation}`;
-  return await request(config, service, "/", { method: "POST", headers: { "content-type": service === "sqs" || service === "dynamodb" ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1", "x-amz-target": target }, json: body });
+  return await request(config, service, "/", { method: "POST", awsReadOnly: options.awsReadOnly, headers: { "content-type": service === "sqs" || service === "dynamodb" ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1", "x-amz-target": target }, json: body });
 }
 
 /** AWS Query protocol. Only explicit read operations may use GET (plan-safe). */

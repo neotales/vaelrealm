@@ -8,22 +8,28 @@ rejected rather than pretending to support production AWS; the host has no
 SigV4 signing facility. Use a trusted Floci with signature enforcement disabled.
 No AWS credentials are read or accepted.
 
-| Symbol | Scope | Read protocol |
-| --- | --- | --- |
-| `s3Bucket` | Empty bucket existence; nonempty delete fails | HEAD |
-| `sqsQueue` | Queue attributes; FIFO changes replace | Query GET GetQueueUrl/GetQueueAttributes |
-| `snsTopic` | Topic existence only | Query GET GetTopicAttributes |
-| `iamRole` | Role name and assumeRolePolicy (trust document) | Query GET GetRole |
-| `dynamoTable` | PAY_PER_REQUEST table, attributeDefinitions and keySchema; schema changes replace | JSON POST DescribeTable |
-| `ssmParameter` | name/value/type; value omitted from outputs | JSON POST GetParameter |
-| `kmsKey` | Symmetric key and description; outputs keyId/arn/status metadata | JSON POST DescribeKey |
-| `secret` | Secrets Manager name/description metadata, not secret value | JSON POST DescribeSecret |
+| Symbol          | Scope                                                                             | Read protocol                            |
+|-----------------|-----------------------------------------------------------------------------------|------------------------------------------|
+| `s3Bucket`      | Empty bucket existence; nonempty delete fails                                     | HEAD                                     |
+| `sqsQueue`      | Queue attributes; FIFO changes replace                                            | Query GET GetQueueUrl/GetQueueAttributes |
+| `snsTopic`      | Topic existence only                                                              | Query GET GetTopicAttributes             |
+| `iamRole`       | Role name and assumeRolePolicy (trust document)                                   | Query GET GetRole                        |
+| `dynamoTable`   | PAY_PER_REQUEST table, attributeDefinitions and keySchema; schema changes replace | JSON POST DescribeTable                  |
+| `ssmParameter`  | name/value/type; value omitted from outputs                                       | JSON POST GetParameter                   |
+| `kmsKey`        | Symmetric key and description; outputs keyId/arn/status metadata                  | JSON POST DescribeKey                    |
+| `secret`        | Secrets Manager name/description metadata, not secret value                       | JSON POST DescribeSecret                 |
+| `logGroup`      | Log group and optional retention policy; delete removes logs                      | JSON POST DescribeLogGroups              |
+| `eventBus`      | Custom event bus existence; rename replaces                                       | JSON POST DescribeEventBus               |
+| `eventRule`     | Pattern/schedule, description and enabled state; no targets                       | JSON POST DescribeRule                   |
+| `ecrRepository` | Empty repository and tag mutability; mutability changes replace                   | JSON POST DescribeRepositories           |
+| `kinesisStream` | Provisioned stream; shard-count changes replace                                   | JSON POST DescribeStreamSummary          |
 
-`vael:realm/http` blocks generic POST during **plan/drift**. S3 and Query GET
-reads are plan-safe. **DynamoDB, SSM, KMS and Secrets Manager are POST-only JSON-RPC
-APIs:** their refresh fails under the current read-only host policy; do not assume
-plan/drift support. No mutation is disguised as GET and no host policy is bypassed.
-Create/update/delete Query actions remain POST.
+`vael:realm/http` blocks generic POST during **plan/drift**. AWS JSON reads explicitly
+set `awsReadOnly: true`; the host also requires a valid `X-Amz-Target` whose action
+starts with `Describe`, `Get`, `List`, `Head` or `Check`. The flag alone never
+authorizes a mutation, and **load denies every HTTP request**. S3 and Query GET reads
+remain plan-safe; create/update/delete Query actions remain POST. Mutating
+`X-Amz-Target` actions cannot borrow GET/HEAD/OPTIONS authority either.
 
 ```ts
 import { aws } from "./providers/aws/mod.ts";
@@ -33,6 +39,14 @@ aws.iamRole("dev.role", {
   ...local, name: "worker",
   assumeRolePolicy: { Version: "2012-10-17", Statement: [] },
 });
+aws.logGroup("dev.logs", { ...local, name: "/dev/worker", retentionInDays: 7 });
+const bus = aws.eventBus("dev.bus", { ...local, name: "dev-events" });
+aws.eventRule("dev.rule", {
+  ...local, name: "worker-events", eventBusName: bus.output("name"),
+  eventPattern: { source: ["dev.worker"] },
+});
+aws.ecrRepository("dev.images", { ...local, name: "dev-worker" });
+aws.kinesisStream("dev.stream", { ...local, name: "dev-events", shardCount: 1 });
 ```
 
 Omitted SQS attributes remain unmanaged rather than reset. Remove attached IAM
@@ -44,12 +58,34 @@ is intentionally not compared. KMS deletion is scheduled for `deletionWindowDays
 recovery window. Inputs are persisted; returned sensitive values are never outputs.
 Timeouts can leave remote changes.
 
-Experimental: not independently lifecycle-qualified against a live emulator.
+Omitting `retentionInDays` removes a log group's retention policy (keeps logs
+indefinitely). ECR deletion refuses nonempty repositories; Kinesis deletion refuses
+registered consumers. EventBridge targets and permissions are unmanaged. Name and
+immutable configuration changes replace rather than pretend to update. Replacement
+can lose remote data; these providers are not full AWS service implementations.
+
+## Live Floci qualification
+
+All **12 services / 13 resource types** above are live-tested through `VrealmEngine`:
+plan, create, no-op reapply, real update or replacement, out-of-band drift,
+autofix, convergence and destroy. Independent wire reads verify changes and
+remote teardown (KMS is verified as `PendingDeletion`, not physically erased).
+See [coverage and limits](../../docs/floci-coverage.md).
+
+The mandatory test starts one shared `floci/floci:latest` on an ephemeral loopback
+port and a private real `registry:2` dependency for ECR's empty-repository checks.
+It mounts no Docker socket, reads no AWS credentials, and owns both containers and
+their network with cleanup guards. Missing Docker/images fail, not skip.
+`latest` deliberately follows the requested image; the test prints its actual image ID.
+
+```sh
+cargo test -p vrealm-js --test floci_aws_live_e2e -- --nocapture
+```
 
 ## Contract checks
 
-Mock-host regression tests cover these providers plus Azure, GCP, Kubernetes and
-workerd without cloud credentials or daemons:
+Mock-host regressions also cover AWS, Azure, GCP, Kubernetes and workerd without
+cloud credentials or daemons:
 
 ```sh
 deno test --allow-read --no-check providers/aws/provider-contract.test.ts

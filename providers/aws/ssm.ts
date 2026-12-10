@@ -9,13 +9,13 @@ async function put(p: SsmParameterProps, overwrite: boolean) {
   const r = await jsonRequest(p, "ssm", "PutParameter", { Name: p.name, Value: p.value, Type: p.type ?? "String", Overwrite: overwrite }); requireOk(r);
   return { outputs: { name: p.name, version: (r.json as { Version: number }).Version } };
 }
-/** Values are never returned in outputs. Use SecretRef for sensitive inputs. GET uses POST-only GetParameter, blocked in plan/drift. */
+/** Values are never returned in outputs. Use SecretRef for sensitive inputs. */
 export function ssmParameter(fqn: string, props: SsmParameterProps) {
   return realm.resource<SsmParameterProps, State>(fqn, {
     type: "aws.ssmParameter", inputs: props, replaceOnChange: ["endpointUrl", "region", "accountId", "name", "type"],
     create: ({ inputs }) => put(inputs, false),
     async read({ inputs }) {
-      const r = await jsonRequest(inputs, "ssm", "GetParameter", { Name: inputs.name, WithDecryption: false });
+      const r = await jsonRequest(inputs, "ssm", "GetParameter", { Name: inputs.name, WithDecryption: false }, { awsReadOnly: true });
       if (errorIs(r, "ParameterNotFound"))
         return { exists: false }; requireOk(r);
       const parameter = (r.json as { Parameter: { Version: number } }).Parameter;

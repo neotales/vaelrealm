@@ -9,45 +9,45 @@ See the [top providers catalog](../docs/top-providers.md) for priorities, planne
 integrations, authentication and test strategies. All 37 implemented modules
 (including the SQL Server and runner providers):
 
-| Provider                             | Resource surface                                                                 |
-|--------------------------------------|----------------------------------------------------------------------------------|
-| [authentik](authentik/README.md)     | application, oauth2Provider, group                                               |
-| [aws](aws/README.md)                 | s3Bucket, sqsQueue, snsTopic, iamRole, dynamoTable, ssmParameter, kmsKey, secret |
-| [azure](azure/README.md)             | blobContainer, storageQueue, keyVaultSecret                                      |
-| [azuread](azuread/README.md)         | application, group, servicePrincipal                                             |
-| [azuredevops](azuredevops/README.md) | project, repository, variableGroup                                               |
-| [caddy](caddy/README.md)             | server, route, tlsPolicy                                                         |
-| [clickhouse](clickhouse/README.md)   | database, table, user                                                            |
-| [cloudflare](cloudflare/README.md)   | dnsRecord, kvNamespace, r2Bucket, workerScript, d1Database, workerdEmulator      |
-| [coredns](coredns/README.md)         | record (SkyDNS via etcd bridge)                                                  |
-| [datadog](datadog/README.md)         | monitor, dashboard                                                               |
-| [docker](docker/README.md)           | container, network, volume (`dockerProvider`)                                    |
-| [floci](floci/README.md)             | aws, azure, gcp emulator containers                                              |
-| [gcp](gcp/README.md)                 | storageBucket, pubsubTopic, pubsubSubscription, secret                           |
-| [github](github/README.md)           | repository, branchProtection, actionsVariable, team                              |
-| [gitlab](gitlab/README.md)           | project, variable                                                                |
-| [grafana](grafana/README.md)         | folder, dashboard, datasource                                                    |
-| [influxdb](influxdb/README.md)       | bucket, org                                                                      |
-| [k8s](k8s/README.md)                 | configMap, secret, deployment, service, namespace                                |
-| [mssql](mssql/README.md)             | database, login, schema                                                          |
-| [neon](neon/README.md)               | project, branch                                                                  |
-| [pagerduty](pagerduty/README.md)     | service, escalationPolicy                                                        |
-| [planetscale](planetscale/README.md) | database, branch                                                                 |
-| [postgres](postgres/README.md)       | role, database, schema                                                           |
-| [proxmox](proxmox/README.md)         | qemuVm, lxcContainer, pool                                                       |
-| [rabbitmq](rabbitmq/README.md)       | vhost, queue, exchange, user                                                     |
-| [runner](runner/README.md)           | localExec, sshExec (`runnerProvider`)                                            |
-| [sentry](sentry/README.md)           | project, team                                                                    |
-| [supabase](supabase/README.md)       | project, secret, edgeFunction (`function` alias)                                 |
-| [tailscale](tailscale/README.md)     | dnsNameservers, aclPolicy                                                        |
-| [traefik](traefik/README.md)         | router, service, middleware; read-only inspect                                   |
-| [turso](turso/README.md)             | database, group                                                                  |
-| [unifi](unifi/README.md)             | network, wlan, firewallRule                                                      |
-| [vaelflow](vaelflow/README.md)       | pipeline, runnerGroup                                                            |
-| [vaelguard](vaelguard/README.md)     | vault, policy                                                                    |
-| [vaelhoard](vaelhoard/README.md)     | registry, retentionPolicy                                                        |
-| [vaelspire](vaelspire/README.md)     | oidcClient, role                                                                 |
-| [zitadel](zitadel/README.md)         | organization, project, application                                               |
+| Provider                             | Resource surface                                                                                                                              |
+|--------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| [authentik](authentik/README.md)     | application, oauth2Provider, group                                                                                                            |
+| [aws](aws/README.md)                 | s3Bucket, sqsQueue, snsTopic, iamRole, dynamoTable, ssmParameter, kmsKey, secret, logGroup, eventBus, eventRule, ecrRepository, kinesisStream |
+| [azure](azure/README.md)             | blobContainer, storageQueue, keyVaultSecret                                                                                                   |
+| [azuread](azuread/README.md)         | application, group, servicePrincipal                                                                                                          |
+| [azuredevops](azuredevops/README.md) | project, repository, variableGroup                                                                                                            |
+| [caddy](caddy/README.md)             | server, route, tlsPolicy                                                                                                                      |
+| [clickhouse](clickhouse/README.md)   | database, table, user                                                                                                                         |
+| [cloudflare](cloudflare/README.md)   | dnsRecord, kvNamespace, r2Bucket, workerScript, d1Database, workerdEmulator                                                                   |
+| [coredns](coredns/README.md)         | record (SkyDNS via etcd bridge)                                                                                                               |
+| [datadog](datadog/README.md)         | monitor, dashboard                                                                                                                            |
+| [docker](docker/README.md)           | container, network, volume (`dockerProvider`)                                                                                                 |
+| [floci](floci/README.md)             | aws, azure, gcp emulator containers                                                                                                           |
+| [gcp](gcp/README.md)                 | storageBucket, pubsubTopic, pubsubSubscription, secret                                                                                        |
+| [github](github/README.md)           | repository, branchProtection, actionsVariable, team                                                                                           |
+| [gitlab](gitlab/README.md)           | project, variable                                                                                                                             |
+| [grafana](grafana/README.md)         | folder, dashboard, datasource                                                                                                                 |
+| [influxdb](influxdb/README.md)       | bucket, org                                                                                                                                   |
+| [k8s](k8s/README.md)                 | configMap, secret, deployment, service, namespace                                                                                             |
+| [mssql](mssql/README.md)             | database, login, schema                                                                                                                       |
+| [neon](neon/README.md)               | project, branch                                                                                                                               |
+| [pagerduty](pagerduty/README.md)     | service, escalationPolicy                                                                                                                     |
+| [planetscale](planetscale/README.md) | database, branch                                                                                                                              |
+| [postgres](postgres/README.md)       | role, database, schema                                                                                                                        |
+| [proxmox](proxmox/README.md)         | qemuVm, lxcContainer, pool                                                                                                                    |
+| [rabbitmq](rabbitmq/README.md)       | vhost, queue, exchange, user                                                                                                                  |
+| [runner](runner/README.md)           | localExec, sshExec (`runnerProvider`)                                                                                                         |
+| [sentry](sentry/README.md)           | project, team                                                                                                                                 |
+| [supabase](supabase/README.md)       | project, secret, edgeFunction (`function` alias)                                                                                              |
+| [tailscale](tailscale/README.md)     | dnsNameservers, aclPolicy                                                                                                                     |
+| [traefik](traefik/README.md)         | router, service, middleware; read-only inspect                                                                                                |
+| [turso](turso/README.md)             | database, group                                                                                                                               |
+| [unifi](unifi/README.md)             | network, wlan, firewallRule                                                                                                                   |
+| [vaelflow](vaelflow/README.md)       | pipeline, runnerGroup                                                                                                                         |
+| [vaelguard](vaelguard/README.md)     | vault, policy                                                                                                                                 |
+| [vaelhoard](vaelhoard/README.md)     | registry, retentionPolicy                                                                                                                     |
+| [vaelspire](vaelspire/README.md)     | oidcClient, role                                                                                                                              |
+| [zitadel](zitadel/README.md)         | organization, project, application                                                                                                            |
 
 ## Qualification and limits
 
@@ -62,8 +62,9 @@ suite reads detect existence only, not configuration drift. SQL Server and runne
 providers are also experimental. No live-vendor qualification is implied.
 
 ClickHouse SELECT reads now use GET; AWS SQS/SNS/IAM Query reads also use GET.
-AWS DynamoDB/SSM/KMS/Secrets Manager POST-only reads remain blocked by plan's
-read-only HTTP policy, and the standalone AWS provider is loopback-Floci-only.
+AWS JSON-RPC reads use explicit `awsReadOnly` opt-in plus a host-validated read-only
+`X-Amz-Target`; generic or mutating POST remains blocked during plan. The AWS
+provider is loopback-Floci-only, with [12 live-tested services](../docs/floci-coverage.md).
 Kubernetes Secret inputs are sealed and outputs allow only metadata/key names;
 other metadata is not automatically secret-safe. RabbitMQ read projections may
 drift perpetually. Read each module's limits before using it with sensitive data.

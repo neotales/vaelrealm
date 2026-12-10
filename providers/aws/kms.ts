@@ -10,7 +10,7 @@ function outputs(json: unknown): State {
     throw new Error("KMS response missing key identity");
   return { keyId: key.KeyId, arn: key.Arn, description: key.Description ?? "", keyState: key.KeyState };
 }
-/** Symmetric KMS key; deletion schedules irreversible removal after 7–30 days. POST-only reads are blocked in plan/drift. */
+/** Symmetric KMS key; deletion schedules irreversible removal after 7–30 days. */
 export function kmsKey(fqn: string, props: KmsKeyProps) {
   const days = props.deletionWindowDays ?? 30;
   if (!Number.isInteger(days) || days < 7 || days > 30)
@@ -23,7 +23,7 @@ export function kmsKey(fqn: string, props: KmsKeyProps) {
     async read({ inputs, state }) {
       if (!state)
         return { exists: false };
-      const r = await jsonRequest(inputs, "kms", "DescribeKey", { KeyId: state.keyId });
+      const r = await jsonRequest(inputs, "kms", "DescribeKey", { KeyId: state.keyId }, { awsReadOnly: true });
       if (errorIs(r, "NotFoundException"))
         return { exists: false }; requireOk(r);
       const key = outputs(r.json);

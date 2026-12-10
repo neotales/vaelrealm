@@ -147,6 +147,10 @@ async fn handle_connection(
 fn dispatch(request: &Request, state: &Arc<Mutex<ServerState>>) -> Response {
     let mut state = state.lock().expect("server state poisoned");
     match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/aws-read") => {
+            state.gets += 1;
+            Response::json(200, &serde_json::json!({}), None)
+        }
         (_, "/redirect302" | "/redirect307") => Response {
             status: if request.path == "/redirect302" {
                 302
@@ -497,6 +501,39 @@ async fn every_host_mutation_is_guarded_in_load_and_read_hooks() {
             r#"http.request({{ method: "{method}", url: "http://127.0.0.1:1" }})"#
         ));
     }
+    for target in [
+        "DynamoDB_20120810.CreateTable",
+        "AmazonSSM.PutParameter",
+        "secretsmanager.DeleteSecret",
+        "Service.UpdateThing",
+        "Service.ScheduleKeyDeletion",
+        "Service.TagResource",
+        "Service.GetThing.DeleteThing",
+        "GetThing",
+        ".GetThing",
+        "Service.",
+        "Service.getThing",
+        "Service.Get",
+        "Service.Get Thing",
+        "",
+    ] {
+        mutations.push(format!(
+            r#"http.post("http://127.0.0.1:1", {{ awsReadOnly: true, headers: {{ "X-Amz-Target": "{target}" }} }})"#
+        ));
+    }
+    mutations.extend([
+        r#"http.post("http://127.0.0.1:1", { awsReadOnly: true })"#.into(),
+        r#"http.post("http://127.0.0.1:1", { headers: { "X-Amz-Target": "Service.GetThing" } })"#.into(),
+        r#"http.post("http://127.0.0.1:1", { awsReadOnly: "true", headers: { "X-Amz-Target": "Service.GetThing" } })"#.into(),
+        r#"http.post("http://127.0.0.1:1", { awsReadOnly: false, headers: { "X-Amz-Target": "Service.GetThing" } })"#.into(),
+        r#"http.post("http://127.0.0.1:1", { awsReadOnly: true, headers: { "X-Amz-Target": realm.secret("Service.CreateThing") } })"#.into(),
+        r#"http.request({ method: "DELETE", url: "http://127.0.0.1:1", awsReadOnly: true, headers: { "X-Amz-Target": "Service.GetThing" } })"#.into(),
+    ]);
+    for method in ["GET", "HEAD", "OPTIONS"] {
+        mutations.push(format!(
+            r#"http.request({{ method: "{method}", url: "http://127.0.0.1:1", awsReadOnly: true, headers: {{ "X-Amz-Target": "Service.CreateThing" }} }})"#
+        ));
+    }
     let mut load_calls = mutations.clone();
     load_calls.extend([
         "sql.pgQuery()".into(),
@@ -557,6 +594,60 @@ async fn every_host_mutation_is_guarded_in_load_and_read_hooks() {
     }
     assert!(resource_files(root.path()).is_empty());
     assert!(!root.path().join("state").exists(), "planning wrote state");
+}
+
+#[tokio::test]
+async fn aws_json_reads_require_explicit_opt_in_and_remain_forbidden_during_load() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, state.clone()));
+    let root = TempRoot::new();
+    let entry = root.path().join("aws-read.ts");
+    let mut engine = engine(&root);
+    for action in [
+        "DescribeTable",
+        "GetParameter",
+        "ListKeys",
+        "HeadThing",
+        "CheckThing",
+    ] {
+        let prelude = format!(
+            r#"import {{ realm }} from "vael:realm";
+            import {{ http }} from "vael:realm/http";
+            async function read() {{
+                const r = await http.post("http://{address}/aws-read", {{
+                    awsReadOnly: true, headers: {{ "X-aMz-TaRgEt": "Service.{action}" }}, json: {{}}
+                }});
+                if (r.status !== 200)
+                    throw new Error("read failed");
+                return {{ exists: false }};
+            }}"#
+        );
+        fs::write(&entry, format!("{prelude}\nawait read();")).unwrap();
+        let error = engine.load(&entry).await.unwrap_err();
+        assert!(
+            error.to_string().contains("forbidden during load"),
+            "{error}"
+        );
+        fs::write(
+            &entry,
+            format!(
+                r#"{prelude}
+                realm.resource("aws/read", {{ type: "test", inputs: {{}}, read }});"#
+            ),
+        )
+        .unwrap();
+        engine.load(&entry).await.unwrap();
+        let plan = engine
+            .plan(ExecutionMode::Reconcile, OnDrift::Observe)
+            .await
+            .unwrap();
+        assert!(matches!(plan.actions[0].action, PlanAction::Create));
+    }
+    assert_eq!(state.lock().unwrap().gets, 5);
+    assert_eq!(state.lock().unwrap().mutations(), (0, 0, 0));
+    server.abort();
 }
 
 #[tokio::test]
