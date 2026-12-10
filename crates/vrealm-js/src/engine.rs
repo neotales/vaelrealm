@@ -129,6 +129,78 @@ struct ScopeState {
     kid: String,
 }
 
+/// A read hook's interpreted result.
+enum Observation {
+    /// The resource exists with these outputs.
+    Present(Value),
+    /// The resource is confirmed absent.
+    Absent,
+}
+
+/// Interprets a `read`/`batchRead` result.
+///
+/// A `ReadResult` (`{ exists, unchanged?, outputs?, ... }`) is unwrapped so the
+/// diff compares outputs with outputs. A bare value is kept as-is for
+/// compatibility with resources that return their outputs directly. A null
+/// result means "not observed" and produces no drift.
+fn interpret_read(value: &Value, prior_outputs: Option<&Value>) -> Option<Observation> {
+    if value.is_null() {
+        return None;
+    }
+    let Some(object) = value.as_object() else {
+        return Some(Observation::Present(value.clone()));
+    };
+    let Some(exists) = object.get("exists").and_then(Value::as_bool) else {
+        return Some(Observation::Present(value.clone()));
+    };
+    if !exists {
+        return Some(Observation::Absent);
+    }
+    if object.get("unchanged").and_then(Value::as_bool) == Some(true) {
+        return Some(Observation::Present(
+            prior_outputs.cloned().unwrap_or_else(|| json!({})),
+        ));
+    }
+    Some(Observation::Present(
+        object.get("outputs").cloned().unwrap_or_else(|| json!({})),
+    ))
+}
+
+/// A mutation hook's result: outputs plus an optional concurrency token.
+struct HookOutput {
+    outputs: Value,
+    etag: Option<String>,
+}
+
+/// Interprets a `create`/`update` result.
+///
+/// The host contract is `{ outputs, etag? }`; a bare value is treated as the
+/// outputs themselves, with its `etag` field promoted to the record token.
+fn interpret_mutation(value: Value) -> HookOutput {
+    if let Value::Object(map) = &value
+        && let Some(outputs) = map.get("outputs")
+    {
+        let etag = map
+            .get("etag")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        return HookOutput {
+            outputs: outputs.clone(),
+            etag,
+        };
+    }
+    let etag = value
+        .get("etag")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    HookOutput {
+        outputs: value,
+        etag,
+    }
+}
+
 /// The two-phase Vaelrealm engine.
 pub struct VrealmEngine {
     config: EngineConfig,
@@ -405,7 +477,7 @@ impl VrealmEngine {
             }
         }
 
-        let mut observations: BTreeMap<String, Value> = BTreeMap::new();
+        let mut observations: BTreeMap<String, Observation> = BTreeMap::new();
 
         for (resource_type, fqns) in batch_groups {
             let Some(handle) = batch_handles.get(&resource_type).copied() else {
@@ -414,7 +486,11 @@ impl VrealmEngine {
             let mut items = Vec::with_capacity(fqns.len());
             for fqn in &fqns {
                 let resource = &registry[fqn.as_str()];
-                let ctx = read_context(&host, resource, &outputs)?;
+                let etag = priors
+                    .get(fqn)
+                    .map(|record| record.etag.as_str())
+                    .unwrap_or("");
+                let ctx = read_context(&host, resource, &outputs, etag)?;
                 items.push(json_to_host(&ctx));
             }
             let result = self
@@ -424,14 +500,29 @@ impl VrealmEngine {
                     HostValue::Array(items),
                 )
                 .await?;
-            if let Value::Array(observed) = result {
-                for (index, fqn) in fqns.iter().enumerate() {
-                    if let Some(value) = observed.get(index)
-                        && !value.is_null()
-                    {
-                        observations.insert(fqn.clone(), value.clone());
+            match result {
+                Value::Object(mut by_fqn) => {
+                    for fqn in &fqns {
+                        if let Some(value) = by_fqn.remove(fqn.as_str()) {
+                            let prior_outputs = outputs.get(fqn);
+                            if let Some(observation) = interpret_read(&value, prior_outputs) {
+                                observations.insert(fqn.clone(), observation);
+                            }
+                        }
                     }
                 }
+                // Legacy array form: one entry per request, in request order.
+                Value::Array(observed) => {
+                    for (index, fqn) in fqns.iter().enumerate() {
+                        if let Some(value) = observed.get(index) {
+                            let prior_outputs = outputs.get(fqn);
+                            if let Some(observation) = interpret_read(value, prior_outputs) {
+                                observations.insert(fqn.clone(), observation);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -440,13 +531,19 @@ impl VrealmEngine {
                 continue;
             };
             let resource = &registry[fqn.as_str()];
-            let ctx = read_context(&host, resource, &outputs)?;
+            let etag = priors
+                .get(&fqn)
+                .map(|record| record.etag.as_str())
+                .unwrap_or("");
+            let ctx = read_context(&host, resource, &outputs, etag)?;
             let result = self.call_hook(&fqn, handle, json_to_host(&ctx)).await?;
-            if !result.is_null() {
-                observations.insert(fqn.clone(), result);
+            let prior_outputs = outputs.get(&fqn);
+            if let Some(observation) = interpret_read(&result, prior_outputs) {
+                observations.insert(fqn.clone(), observation);
             }
         }
 
+        let absent = json!({ "$vaelAbsent": true });
         let mut steps = Vec::new();
         for fqn in &order {
             let resource = &registry[fqn.as_str()];
@@ -455,7 +552,10 @@ impl VrealmEngine {
                 .cloned()
                 .ok_or(EngineError::NotLoaded)?;
             let prior = priors.get(fqn).cloned();
-            let observation = observations.get(fqn);
+            let observation = observations.get(fqn).map(|observation| match observation {
+                Observation::Present(value) => value,
+                Observation::Absent => &absent,
+            });
             let action = diff_resource(Some(&spec), prior.as_ref(), observation, on_drift);
             let input_hash = current_hashes.get(fqn).cloned().unwrap_or_default();
             steps.push(PlanStep {
@@ -559,9 +659,14 @@ impl VrealmEngine {
                     message: "mutation has no resource definition".to_owned(),
                 })?
                 .clone();
-            let outputs_value = self.mutate(&resource, &step.action, &outputs).await?;
-            let serial = self.persist(step, &outputs_value)?;
-            outputs.insert(step.fqn.clone(), outputs_value);
+            let etag = step
+                .prior
+                .as_ref()
+                .map(|prior| prior.etag.as_str())
+                .unwrap_or_default();
+            let mutated = self.mutate(&resource, &step.action, &outputs, etag).await?;
+            let serial = self.persist(step, &mutated)?;
+            outputs.insert(step.fqn.clone(), mutated.outputs);
             report.applied.push(AppliedChange {
                 fqn: step.fqn.clone(),
                 action: label,
@@ -582,14 +687,18 @@ impl VrealmEngine {
         resource: &RegisteredResource,
         action: &PlanAction,
         outputs: &BTreeMap<String, Value>,
-    ) -> Result<Value, EngineError> {
+        etag: &str,
+    ) -> Result<HookOutput, EngineError> {
         let host = Arc::clone(&self.host);
         let inputs = resolved_inputs(&host, resource, outputs)?;
         let prior_outputs = outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null);
         let ctx = json!({
             "fqn": resource.fqn,
+            "type": resource.resource_type,
             "inputs": inputs,
+            "state": prior_outputs,
             "outputs": prior_outputs,
+            "etag": etag,
         });
         let ctx_host = json_to_host(&ctx);
 
@@ -601,7 +710,9 @@ impl VrealmEngine {
                         fqn: resource.fqn.clone(),
                         message: "create action requires a `create` hook".to_owned(),
                     })?;
-                self.call_hook(&resource.fqn, handle, ctx_host).await
+                self.call_hook(&resource.fqn, handle, ctx_host)
+                    .await
+                    .map(interpret_mutation)
             }
             PlanAction::Update { .. } => {
                 let handle = resource
@@ -610,11 +721,16 @@ impl VrealmEngine {
                         fqn: resource.fqn.clone(),
                         message: "update action requires an `update` hook".to_owned(),
                     })?;
-                self.call_hook(&resource.fqn, handle, ctx_host).await
+                self.call_hook(&resource.fqn, handle, ctx_host)
+                    .await
+                    .map(interpret_mutation)
             }
             PlanAction::Replace { .. } | PlanAction::DriftAutofix { .. } => {
                 if let Some(handle) = resource.update {
-                    return self.call_hook(&resource.fqn, handle, ctx_host).await;
+                    return self
+                        .call_hook(&resource.fqn, handle, ctx_host)
+                        .await
+                        .map(interpret_mutation);
                 }
                 // No update hook: recreate through delete then create.
                 if let Some(handle) = resource.delete {
@@ -627,10 +743,15 @@ impl VrealmEngine {
                         fqn: resource.fqn.clone(),
                         message: "recreate requires a `create` hook".to_owned(),
                     })?;
-                self.call_hook(&resource.fqn, handle, ctx_host).await
+                self.call_hook(&resource.fqn, handle, ctx_host)
+                    .await
+                    .map(interpret_mutation)
             }
             PlanAction::Noop | PlanAction::DriftObserved { .. } | PlanAction::Delete => {
-                Ok(Value::Null)
+                Ok(HookOutput {
+                    outputs: Value::Null,
+                    etag: None,
+                })
             }
             PlanAction::DriftError { .. } => Err(EngineError::InvalidArgument(
                 "drift error cannot be executed".to_owned(),
@@ -658,7 +779,7 @@ impl VrealmEngine {
         })
     }
 
-    fn persist(&mut self, step: &PlanStep, outputs: &Value) -> Result<u64, EngineError> {
+    fn persist(&mut self, step: &PlanStep, mutated: &HookOutput) -> Result<u64, EngineError> {
         self.ensure_scope()?;
         let resource = step
             .resource
@@ -700,12 +821,18 @@ impl VrealmEngine {
             .map_or(1, |prior| prior.serial.saturating_add(1));
         record.schema = RESOURCE_SCHEMA.to_owned();
         record.inputs = sealed;
-        record.outputs = outputs.clone();
-        record.etag = outputs
-            .get("etag")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        record.outputs = mutated.outputs.clone();
+        record.etag = mutated
+            .etag
+            .clone()
+            .or_else(|| {
+                mutated
+                    .outputs
+                    .get("etag")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
         record.observed_at = now.to_string();
 
         let body = serde_json::to_value(&record).map_err(|_| StateError::InvalidDocument)?;
@@ -746,10 +873,18 @@ impl VrealmEngine {
                 && let Some(handle) = resource.delete
             {
                 let inputs = resolved_inputs(&host, &resource, &outputs)?;
+                let state = outputs.get(&fqn).cloned().unwrap_or(Value::Null);
+                let etag = priors
+                    .get(&fqn)
+                    .map(|record| record.etag.clone())
+                    .unwrap_or_default();
                 let ctx = json!({
                     "fqn": resource.fqn,
+                    "type": resource.resource_type,
                     "inputs": inputs,
-                    "outputs": outputs.get(&fqn).cloned().unwrap_or(Value::Null),
+                    "state": state,
+                    "outputs": state,
+                    "etag": etag,
                 });
                 let _ = self.call_hook(&fqn, handle, json_to_host(&ctx)).await;
             }
@@ -877,12 +1012,17 @@ fn read_context(
     host: &RealmHostState,
     resource: &RegisteredResource,
     outputs: &BTreeMap<String, Value>,
+    etag: &str,
 ) -> Result<Value, EngineError> {
     let inputs = resolved_inputs(host, resource, outputs)?;
+    let state = outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null);
     Ok(json!({
         "fqn": resource.fqn,
+        "type": resource.resource_type,
         "inputs": inputs,
-        "outputs": outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null),
+        "state": state,
+        "outputs": state,
+        "etag": etag,
     }))
 }
 

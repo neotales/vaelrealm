@@ -137,6 +137,53 @@ impl AgeParty {
             identity,
         })
     }
+
+    /// Generates a party and returns the encoded private key for persistence.
+    ///
+    /// The caller is responsible for writing the key with restrictive
+    /// permissions and must never log it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::AgeRejected`] when key generation or encoding
+    /// fails.
+    pub fn generate_with_private_key() -> Result<(Self, String), StateError> {
+        let party = Self::generate()?;
+        let private = party
+            .identity
+            .to_private_key()
+            .map_err(|_| StateError::AgeRejected)?;
+        Ok((party, private))
+    }
+
+    /// Parses an encoded age private key and derives its recipient.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::AgeRejected`] when the key is malformed or has no
+    /// corresponding recipient.
+    pub fn from_private_key(private_key: &str) -> Result<Self, StateError> {
+        let identity =
+            AgeIdentity::from_private_key(private_key).map_err(|_| StateError::AgeRejected)?;
+        let recipient = identity.recipient().map_err(|_| StateError::AgeRejected)?;
+        Ok(Self {
+            recipient,
+            identity,
+        })
+    }
+
+    /// Returns the encoded public key (recipient) for this party.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::AgeRejected`] when the recipient cannot be
+    /// encoded.
+    pub fn public_key(&self) -> Result<String, StateError> {
+        self.identity
+            .recipient()
+            .and_then(|recipient| recipient.to_public_key())
+            .map_err(|_| StateError::AgeRejected)
+    }
 }
 
 /// Per-field cipher bound to one resource inside one scope.

@@ -1,6 +1,7 @@
 import type { SecretRef } from "vael:realm";
 import { http } from "vael:realm/http";
 import type { HttpRequestOptions } from "vael:realm/http";
+import { setTimeout as delay } from "node:timers";
 
 export interface ProxmoxAuth { baseUrl: string; tokenId: string; secret: string | SecretRef; insecureSkipVerify?: boolean }
 export interface PollOptions { insecureSkipVerify?: boolean; intervalMs?: number; maxAttempts?: number }
@@ -28,7 +29,7 @@ export async function waitForUpid(baseUrl: string, auth: { tokenId: string; secr
       if (task.exitstatus !== "OK") throw new Error("Proxmox task failed");
       return;
     }
-    if (i + 1 < attempts) await new Promise<void>((resolve) => setTimeout(resolve, opts.intervalMs ?? 1000));
+    if (i + 1 < attempts) await new Promise<void>((resolve) => delay(() => resolve(), opts.intervalMs ?? 1000));
   }
   throw new Error("Proxmox task timed out");
 }

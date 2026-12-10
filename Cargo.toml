@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/vrealm-core", "crates/vrealm-state", "crates/vrealm-js"]
+members = [
+    "apps/vrealm",
+    "crates/vrealm-core",
+    "crates/vrealm-state",
+    "crates/vrealm-js",
+]
 
 [workspace.package]
 version = "0.0.0-alpha.0"
@@ -16,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 zeroize = { version = "1.8", features = ["derive"] }
+clap = { version = "4", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

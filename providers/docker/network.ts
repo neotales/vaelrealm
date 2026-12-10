@@ -13,8 +13,14 @@ export function network(fqn: string, props: NetworkProps) {
     },
     async read({ inputs, state }) {
       const networks = await docker.listNetworks({ host: inputs.host });
-      const found = networks.find((n) => state ? n.Id === state.id || n.ID === state.id : n.Name === inputs.name);
-      return found ? { exists: true, outputs: { id: String(found.Id ?? found.ID) } } : { exists: false };
+      // The daemon reports lowercase `id` and `name`; older payloads used
+      // `Id`/`ID`, so accept all three while the state ID leads the match.
+      const found = networks.find((n) => {
+        const id = String(n.id ?? n.Id ?? n.ID ?? "");
+        if (state) return id === state.id;
+        return n.name === inputs.name || n.Name === inputs.name;
+      });
+      return found ? { exists: true, outputs: { id: String(found.id ?? found.Id ?? found.ID) } } : { exists: false };
     },
     async delete({ inputs, state }) {
       if (state) await docker.removeNetwork(state.id, { host: inputs.host });

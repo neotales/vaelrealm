@@ -224,7 +224,7 @@ fn hook(value: Option<&HostValue>) -> Option<JsFunctionHandle> {
 
 fn parse_drift_policy(value: Option<&HostValue>) -> Result<DriftPolicy, String> {
     match value {
-        None => Ok(DriftPolicy::Autofix),
+        None | Some(HostValue::Undefined | HostValue::Null) => Ok(DriftPolicy::Autofix),
         Some(HostValue::String(text)) => match text.as_str() {
             "autofix" | "reconcile" => Ok(DriftPolicy::Autofix),
             "error" => Ok(DriftPolicy::Error),

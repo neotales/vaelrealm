@@ -36,7 +36,7 @@ declare module "vael:realm/docker" {
 declare module "vael:realm/sql" {
   import type { SecretRef } from "vael:realm";
   export interface PgConnOpts { host: string; port?: number; user: string; password: string | SecretRef; database: string; allowLoopbackPlaintext?: boolean }
-  export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }> };
+  export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }>; pgSetRolePassword(conn: PgConnOpts, roleName: string, password: string | SecretRef): Promise<{ rowsAffected: number }> };
 }
 declare module "vael:realm/vault" {
   import type { SecretRef } from "vael:realm";

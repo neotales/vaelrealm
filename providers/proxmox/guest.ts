@@ -16,7 +16,7 @@ export function guest(fqn: string, props: GuestProps, kind: "qemu" | "lxc") {
       const r = await request(inputs, `/nodes/${enc(inputs.node)}/${kind}`, { method: "POST", json: { ...inputs.config, vmid: inputs.vmid } });
       await wait(inputs, inputs.node, r.json);
       if (inputs.started) { const s = await request(inputs, `${path(inputs, kind)}/status/start`, { method: "POST" }); await wait(inputs, inputs.node, s.json); }
-      return { outputs: { vmid: inputs.vmid, node: inputs.node, running: !!inputs.started } };
+      return { outputs: { vmid: inputs.vmid, node: inputs.node, running: !!inputs.started, config: inputs.config } };
     },
     async read({ inputs }) {
       const r = await request(inputs, `${path(inputs, kind)}/config`);
@@ -35,7 +35,7 @@ export function guest(fqn: string, props: GuestProps, kind: "qemu" | "lxc") {
         const running = data<{ status: string }>(current.json).status === "running";
         if (running !== inputs.started) { const s = await request(inputs, `${path(inputs, kind)}/status/${inputs.started ? "start" : "stop"}`, { method: "POST" }); await wait(inputs, inputs.node, s.json); }
       }
-      return { outputs: { vmid: inputs.vmid, node: inputs.node, running: !!inputs.started } };
+      return { outputs: { vmid: inputs.vmid, node: inputs.node, running: !!inputs.started, config: inputs.config } };
     },
     async delete({ inputs }) {
       const current = await request(inputs, `${path(inputs, kind)}/status/current`);
@@ -62,8 +62,13 @@ export function guest(fqn: string, props: GuestProps, kind: "qemu" | "lxc") {
         for (const item of group) {
           const p = item.inputs;
           const found = resources.find((v) => v.vmid === p.vmid && v.node === p.node && v.type === kind);
-          const running = found?.status === "running";
-          results[item.fqn] = found ? { exists: true, outputs: { ...item.state, vmid: p.vmid, node: p.node, running }, observedInputs: { started: running } } : { exists: false };
+          if (!found) { results[item.fqn] = { exists: false }; continue; }
+          const running = found.status === "running";
+          // A batch observation has to carry the guest config, otherwise a
+          // changed memory or core count is invisible to drift.
+          const configResponse = await request(p, `${path(p, kind)}/config`);
+          const config = configResponse.status === 404 ? undefined : data<Record<string, unknown>>(configResponse.json);
+          results[item.fqn] = { exists: true, outputs: { ...item.state, vmid: p.vmid, node: p.node, running, ...(config === undefined ? {} : { config }) }, observedInputs: { started: running } };
         }
       }
       return results;

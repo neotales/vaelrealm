@@ -7,13 +7,17 @@ import { quoteIdent } from "./common.ts";
 export interface RoleProps { conn: PgConnOpts; name: string; password?: string | SecretRef; login?: boolean }
 interface RoleState { name: string; login: boolean }
 
-/** Declare a PostgreSQL role without a password. Password assignment requires host support. */
+/**
+ * Declare a PostgreSQL role. A password is assigned through
+ * `sql.pgSetRolePassword`, which keeps the plaintext inside the host and never
+ * returns it. Reads never observe the password, so it is not part of drift.
+ */
 export function role(fqn: string, props: RoleProps) {
   return realm.resource<RoleProps, RoleState>(fqn, {
     type: "postgres.role", inputs: props, replaceOnChange: ["name"],
     async create({ inputs }) {
-      if (inputs.password !== undefined) throw new Error("Role password assignment requires a host SQL primitive");
       await sql.pgExec(inputs.conn, `CREATE ROLE ${quoteIdent(inputs.name)} ${inputs.login ? "LOGIN" : "NOLOGIN"}`);
+      if (inputs.password !== undefined) await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
       return { outputs: { name: inputs.name, login: inputs.login ?? false } };
     },
     async read({ inputs }) {
@@ -23,8 +27,8 @@ export function role(fqn: string, props: RoleProps) {
       return { exists: true, outputs: { name: inputs.name, login }, observedInputs: { login } };
     },
     async update({ inputs }) {
-      if (inputs.password !== undefined) throw new Error("Role password assignment requires a host SQL primitive");
       await sql.pgExec(inputs.conn, `ALTER ROLE ${quoteIdent(inputs.name)} ${inputs.login ? "LOGIN" : "NOLOGIN"}`);
+      if (inputs.password !== undefined) await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
       return { outputs: { name: inputs.name, login: inputs.login ?? false } };
     },
     async delete({ inputs }) { await sql.pgExec(inputs.conn, `DROP ROLE IF EXISTS ${quoteIdent(inputs.name)}`); },

@@ -2,6 +2,8 @@ import { realm } from "vael:realm";
 import type { SecretRef } from "vael:realm";
 import { docker } from "vael:realm/docker";
 import { http } from "vael:realm/http";
+import { setTimeout as delay } from "node:timers";
+import { URL } from "node:url";
 
 export interface FlociProps {
   name: string;
@@ -24,7 +26,7 @@ async function ready(p: FlociProps) {
       const response = await http.get(`${p.endpoint.replace(/\/$/, "")}${p.readinessPath ?? "/"}`);
       if (response.ok) return;
     } catch { /* The service may not be listening yet. */ }
-    if (i + 1 < attempts) await new Promise<void>((resolve) => setTimeout(resolve, p.readinessIntervalMs ?? 1000));
+    if (i + 1 < attempts) await new Promise<void>((resolve) => delay(() => resolve(), p.readinessIntervalMs ?? 1000));
   }
   throw new Error("Floci readiness timed out");
 }

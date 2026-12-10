@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use neotales_docker::{
-    ContainerCreateOptions, DockerClient, Endpoint, ImagePullOptions, NetworkCreateOptions,
-    VolumeCreateOptions,
+    ContainerCreateOptions, ContainerHostConfig, ContainerPortBinding, DockerClient, Endpoint,
+    ImagePullOptions, NetworkCreateOptions, PortMapping, VolumeCreateOptions,
 };
 use serde_json::Value;
 use vaeljs_lite_core::{HostError, HostModule, HostValue};
@@ -92,11 +92,11 @@ async fn run(
         "inspectContainer" => {
             let id = string_arg(state, &args, 0, "inspectContainer(id)")?;
             let client = connect(options_at(&args, 1)?.as_ref())?;
-            let value = client
-                .inspect_container(&id)
-                .await
-                .map_err(|error| docker_error(state, &error))?;
-            Ok(json_to_host(&value))
+            match client.inspect_container(&id).await {
+                Ok(value) => Ok(json_to_host(&value)),
+                Err(error) if is_not_found(&error) => Ok(HostValue::Null),
+                Err(error) => Err(docker_error(state, &error)),
+            }
         }
         "createContainer" => {
             let raw = options_at(&args, 0)?.unwrap_or(Value::Null);
@@ -183,11 +183,11 @@ async fn run(
         "inspectVolume" => {
             let name = string_arg(state, &args, 0, "inspectVolume(name)")?;
             let client = connect(options_at(&args, 1)?.as_ref())?;
-            let volume = client
-                .inspect_volume(&name)
-                .await
-                .map_err(|error| docker_error(state, &error))?;
-            to_host(state, &volume)
+            match client.inspect_volume(&name).await {
+                Ok(volume) => to_host(state, &volume),
+                Err(error) if is_not_found(&error) => Ok(HostValue::Null),
+                Err(error) => Err(docker_error(state, &error)),
+            }
         }
         "createVolume" => {
             let options = options_at(&args, 0)?.unwrap_or(Value::Null);
@@ -313,7 +313,76 @@ fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {
             .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned())))
             .collect();
     }
+
+    let mut host = ContainerHostConfig::default();
+    let mut host_used = false;
+
+    // Ports are `{ "<container-port>/<proto>": <host-port> }`. Bind them to the
+    // loopback interface so a test or local service is not exposed on every
+    // interface of the host.
+    if let Some(ports) = object.get("ports").and_then(Value::as_object) {
+        let mut bindings = Vec::new();
+        for (container_port, host_value) in ports {
+            let host_port = match host_value {
+                Value::Number(number) => number.to_string(),
+                Value::String(text) => text.clone(),
+                _ => continue,
+            };
+            bindings.push(PortMapping {
+                container_port: container_port.clone(),
+                bindings: vec![ContainerPortBinding {
+                    host_ip: Some("127.0.0.1".to_owned()),
+                    host_port: Some(host_port),
+                }],
+            });
+            if !options.exposed_ports.contains(container_port) {
+                options.exposed_ports.push(container_port.clone());
+            }
+        }
+        if !bindings.is_empty() {
+            host.port_bindings = bindings;
+            host_used = true;
+        }
+    }
+
+    // Mounts are `[{ source, target, readOnly? }]`. `source` may be a named
+    // volume or an absolute host path; either way Docker's bind syntax carries
+    // it.
+    if let Some(mounts) = object.get("mounts").and_then(Value::as_array) {
+        for mount in mounts {
+            let (Some(source), Some(target)) = (
+                mount.get("source").and_then(Value::as_str),
+                mount.get("target").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let read_only = mount
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            host.binds.push(if read_only {
+                format!("{source}:{target}:ro")
+            } else {
+                format!("{source}:{target}")
+            });
+            host_used = true;
+        }
+    }
+
+    if let Some(network) = object.get("network").and_then(Value::as_str) {
+        host.network_mode = Some(network.to_owned());
+        host_used = true;
+    }
+
+    if host_used {
+        options.host_config = Some(host);
+    }
+
     Ok(options)
+}
+
+fn is_not_found(error: &neotales_docker::Error) -> bool {
+    error.api_error().is_some_and(|api| api.status_code == 404)
 }
 
 fn environment(value: &Value) -> Vec<String> {

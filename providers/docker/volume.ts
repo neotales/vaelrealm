@@ -7,7 +7,7 @@ export interface VolumeProps { host?: string; name: string; driver?: string; lab
 export function volume(fqn: string, props: VolumeProps) {
   return realm.resource<VolumeProps, { name: string }>(fqn, {
     type: "docker.volume", inputs: props, replaceOnChange: ["name", "driver"],
-    async create({ inputs }) { return { outputs: await docker.createVolume(inputs) }; },
+    async create({ inputs }) { await docker.createVolume(inputs); return { outputs: { name: inputs.name } }; },
     async read({ inputs }) {
       const found = await docker.inspectVolume(inputs.name, { host: inputs.host });
       return found ? { exists: true, outputs: { name: inputs.name } } : { exists: false };

@@ -1,0 +1,28 @@
+[package]
+name = "vrealm"
+description = "The Vaelrealm command-line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+readme = "README.md"
+
+[[bin]]
+name = "vrealm"
+path = "src/main.rs"
+
+[dependencies]
+vrealm-core = { path = "../../crates/vrealm-core" }
+vrealm-state = { path = "../../crates/vrealm-state" }
+vrealm-js = { path = "../../crates/vrealm-js" }
+clap.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

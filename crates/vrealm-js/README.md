@@ -11,7 +11,7 @@ plans and applies them.
 | `vael:realm` | `realm.resource`, `realm.ephemeral`, `realm.secret`, `realm.ephemeralSecret`, `realm.ref`, `realm.export`, `realm.fromState`, `realm.telemetry` | in-process plan state, `SecretVaultArena`, `TelemetrySink` |
 | `vael:realm/http` | `http.request`, `http.get`, `http.post`, `http.put`, `http.patch`, `http.del` | `reqwest` + `neotales-resilience(-http)` |
 | `vael:realm/docker` | `docker.listContainers`, `inspectContainer`, `createContainer`, `startContainer`, `stopContainer`, `removeContainer`, `listNetworks`, `createNetwork`, `removeNetwork`, `listVolumes`, `inspectVolume`, `createVolume`, `removeVolume`, `pullImage` | `neotales-docker` |
-| `vael:realm/sql` | `sql.pgExec`, `sql.pgQuery` | `neotales-dbapi-postgres` |
+| `vael:realm/sql` | `sql.pgExec`, `sql.pgQuery`, `sql.pgSetRolePassword` | `neotales-dbapi-postgres` |
 | `vael:realm/vault` | `vault.getUri`, `vault.fromEnv`, `vault.awsFromEnv`, `vault.azureFromEnv` | `neotales-vaults` |
 
 Every module keeps secret plaintext in Rust. JavaScript only ever sees opaque
