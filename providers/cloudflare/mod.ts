@@ -1,5 +1,11 @@
 import { dnsRecord } from "./dns.ts";
 import { kvNamespace } from "./kv.ts";
 import { r2Bucket } from "./r2.ts";
-export { dnsRecord, kvNamespace, r2Bucket };
-export const cloudflare = { dnsRecord, kvNamespace, r2Bucket };
+import { workerScript } from "./worker.ts";
+import { d1Database } from "./d1.ts";
+import { workerdEmulator } from "./workerd.ts";
+export { dnsRecord, kvNamespace, r2Bucket, workerScript, d1Database, workerdEmulator };
+export type { WorkerScriptProps } from "./worker.ts";
+export type { D1DatabaseProps } from "./d1.ts";
+export type { WorkerdEmulatorProps } from "./workerd.ts";
+export const cloudflare = { dnsRecord, kvNamespace, r2Bucket, workerScript, d1Database, workerdEmulator };
