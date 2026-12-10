@@ -18,6 +18,17 @@ Every module keeps secret plaintext in Rust. JavaScript only ever sees opaque
 handles (`{"$vaelSecret": "…"}` / `{"$vaelEphemeralSecret": "…"}`), and host
 operations materialize them immediately before a wire send.
 
+Rust enforces the execution phase: load denies HTTP/Docker/SQL transport;
+plan/drift (including apply's preliminary reads) deny mutations. SQL queries run
+in PostgreSQL read-only transactions. Apply and destroy explicitly enable mutations.
+Secret handles are unpredictable arena-scoped capabilities whose persistence class
+cannot be changed by relabeling their JSON markers.
+
+HTTP never follows redirects automatically, including with `insecureSkipVerify`.
+Connect timeout is 10 seconds, the default total deadline is 30 seconds (including
+retries and body reads), and responses are limited to 16 MiB. `timeoutMs` must be
+a positive integer when supplied.
+
 ## Engine
 
 `VrealmEngine` runs two phases:

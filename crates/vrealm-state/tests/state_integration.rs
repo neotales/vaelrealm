@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vrealm_state::{AgeParty, FieldCipher, LocalFsBackend, ScopeDek, StateBackend, StateError};
@@ -10,12 +11,17 @@ struct TempRoot(PathBuf);
 
 impl TempRoot {
     fn new() -> Self {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("vrealm-test-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&path).expect("temp root");
+        let path = std::env::temp_dir().join(format!(
+            "vrealm-test-{nanos}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).expect("exclusive temp root");
         Self(path)
     }
 }
@@ -36,6 +42,80 @@ fn document() -> serde_json::Value {
             "dbBootstrapPassword": { "$ephemeral": "bootstrap-secret" }
         }
     })
+}
+
+#[test]
+fn colliding_fqn_hints_never_alias_and_identity_mismatch_is_non_destructive() {
+    let root = TempRoot::new();
+    let backend = LocalFsBackend::new(&root.0);
+    let first = "a/b";
+    let second = "a_b";
+    let first_path = backend.resource_rel_path("proj", "prod", first).unwrap();
+    let second_path = backend.resource_rel_path("proj", "prod", second).unwrap();
+    assert_ne!(first_path, second_path);
+    for fqn in [first, second] {
+        backend
+            .write_resource("proj", "prod", fqn, &serde_json::json!({"fqn":fqn}))
+            .unwrap();
+        assert_eq!(
+            backend.read_resource("proj", "prod", fqn).unwrap().unwrap()["fqn"],
+            fqn
+        );
+    }
+    backend.delete_resource("proj", "prod", first).unwrap();
+    assert!(
+        backend
+            .read_resource("proj", "prod", second)
+            .unwrap()
+            .is_some()
+    );
+    // A state editor cannot cause reads/deletes to operate under another identity.
+    fs::write(root.0.join(&second_path), r#"{"fqn":"other"}"#).unwrap();
+    assert!(matches!(
+        backend.read_resource("proj", "prod", second),
+        Err(StateError::FqnMismatch)
+    ));
+    assert!(matches!(
+        backend.delete_resource("proj", "prod", second),
+        Err(StateError::FqnMismatch)
+    ));
+    assert!(root.0.join(second_path).exists());
+}
+
+#[test]
+fn legacy_resource_names_and_cipher_contexts_fail_closed() {
+    let root = TempRoot::new();
+    let backend = LocalFsBackend::new(&root.0);
+    let directory = root.0.join("state/proj/prod/resources");
+    fs::create_dir_all(&directory).unwrap();
+    let old = directory.join(format!(
+        "{}__a_b.json",
+        vrealm_state::scope_hash("proj", "prod")
+    ));
+    fs::write(&old, r#"{"fqn":"a/b"}"#).unwrap();
+    assert!(matches!(
+        backend.read_resource("proj", "prod", "a/b"),
+        Err(StateError::LegacyLayout)
+    ));
+    assert!(matches!(
+        backend.delete_resource("proj", "prod", "a/b"),
+        Err(StateError::LegacyLayout)
+    ));
+    assert!(matches!(
+        backend.list_resources("proj", "prod"),
+        Err(StateError::LegacyLayout)
+    ));
+    assert!(old.exists());
+    let dek = ScopeDek::generate().unwrap();
+    let cipher = FieldCipher::new("proj", "prod", "a/b", "kid", &dek);
+    let mut envelope = cipher
+        .seal_json(&serde_json::json!({"password":{"$seal":"value"}}), None)
+        .unwrap();
+    envelope["password"]["$secret"] = serde_json::json!("vael:enc:v1");
+    assert!(matches!(
+        cipher.open_json(&envelope),
+        Err(StateError::InvalidEnvelope)
+    ));
 }
 
 #[test]
@@ -97,8 +177,8 @@ fn encrypted_state_round_trip_preserve_and_fail_closed() {
     assert!(other.open_json(&sealed).is_err());
 
     let hash = &sealed["inputs"]["dbBootstrapPassword"];
-    assert!(cipher.ephemeral_matches("inputs.dbBootstrapPassword", "bootstrap-secret", hash));
-    assert!(!cipher.ephemeral_matches("inputs.dbBootstrapPassword", "rotated", hash));
+    assert!(cipher.ephemeral_matches("/inputs/dbBootstrapPassword", "bootstrap-secret", hash));
+    assert!(!cipher.ephemeral_matches("/inputs/dbBootstrapPassword", "rotated", hash));
     assert!(hash.get("ct").is_none());
     assert!(hash.get("$seal").is_none());
 }

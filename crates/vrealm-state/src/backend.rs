@@ -3,7 +3,7 @@
 //! Layout, relative to the backend root:
 //!
 //! ```text
-//! state/<project>/<stage>/{scope.meta.json,scope.key.age,exports.json,resources/<scope_hash>__<logical_id>.json}
+//! state/<project>/<stage>/{scope.meta.json,scope.key.age,exports.json,resources/<scope_hash>__<fqn_hash>__<hint>.json}
 //! .vrealm/locks/<project>__<stage>.lock
 //! ```
 //!
@@ -296,7 +296,14 @@ impl StateBackend for LocalFsBackend {
         stage: &str,
         fqn: &str,
     ) -> Result<Option<Value>, StateError> {
-        read_json_optional(&self.resource_path(project, stage, fqn)?)
+        self.reject_legacy_path(project, stage, fqn)?;
+        let body = read_json_optional(&self.resource_path(project, stage, fqn)?)?;
+        if let Some(body) = &body
+            && body.get("fqn").and_then(Value::as_str) != Some(fqn)
+        {
+            return Err(StateError::FqnMismatch);
+        }
+        Ok(body)
     }
 
     fn write_resource(
@@ -307,6 +314,7 @@ impl StateBackend for LocalFsBackend {
         body: &Value,
     ) -> Result<(), StateError> {
         validate_fqn(fqn)?;
+        self.reject_legacy_path(project, stage, fqn)?;
         if body.get("fqn").and_then(Value::as_str) != Some(fqn) {
             return Err(StateError::FqnMismatch);
         }
@@ -320,6 +328,7 @@ impl StateBackend for LocalFsBackend {
     }
 
     fn delete_resource(&self, project: &str, stage: &str, fqn: &str) -> Result<(), StateError> {
+        self.read_resource(project, stage, fqn)?;
         let path = self.resource_path(project, stage, fqn)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -352,6 +361,10 @@ impl StateBackend for LocalFsBackend {
                 .get("fqn")
                 .and_then(Value::as_str)
                 .ok_or(StateError::InvalidDocument)?;
+            self.reject_legacy_path(project, stage, fqn)?;
+            if path != self.resource_path(project, stage, fqn)? {
+                return Err(StateError::FqnMismatch);
+            }
             names.push(fqn.to_owned());
         }
         names.sort();
@@ -383,6 +396,24 @@ impl StateBackend for LocalFsBackend {
 }
 
 impl LocalFsBackend {
+    // Never treat an old, lossy filename as an absent resource and recreate it.
+    fn reject_legacy_path(&self, project: &str, stage: &str, fqn: &str) -> Result<(), StateError> {
+        validate_fqn(fqn)?;
+        let name = format!("{}__{}.json", scope_hash(project, stage), logical_id(fqn));
+        // Longer legacy names could not exist on supported local filesystems.
+        if name.len() <= 255
+            && self
+                .scope_dir(project, stage)?
+                .join("resources")
+                .join(name)
+                .try_exists()
+                .map_err(io_error)?
+        {
+            return Err(StateError::LegacyLayout);
+        }
+        Ok(())
+    }
+
     fn scope_dir(&self, project: &str, stage: &str) -> Result<PathBuf, StateError> {
         validate_scope(project, stage)?;
         Ok(self.root.join("state").join(project).join(stage))
@@ -394,7 +425,9 @@ impl LocalFsBackend {
 
     fn resource_path(&self, project: &str, stage: &str, fqn: &str) -> Result<PathBuf, StateError> {
         validate_fqn(fqn)?;
-        let file_name = format!("{}__{}.json", scope_hash(project, stage), logical_id(fqn));
+        let digest = blake3::hash(fqn.as_bytes()).to_hex();
+        let hint: String = logical_id(fqn).chars().take(80).collect();
+        let file_name = format!("{}__{}__{hint}.json", scope_hash(project, stage), digest);
         Ok(self
             .scope_dir(project, stage)?
             .join("resources")

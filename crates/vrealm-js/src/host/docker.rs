@@ -79,6 +79,10 @@ async fn run(
     operation: &str,
     args: Vec<HostValue>,
 ) -> Result<HostValue, HostError> {
+    state.authorize_remote(matches!(
+        operation,
+        "listContainers" | "inspectContainer" | "listNetworks" | "listVolumes" | "inspectVolume"
+    ))?;
     match operation {
         "listContainers" => {
             let options = options_at(&args, 0)?;

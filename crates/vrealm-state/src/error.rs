@@ -22,17 +22,21 @@ pub enum StateError {
     /// XChaCha20-Poly1305 rejected the ciphertext for this field.
     #[error("field authentication failed for `{field_path}`")]
     FieldAuth {
-        /// Dotted field path that failed authentication.
+        /// RFC 6901 JSON Pointer that failed authentication.
         field_path: String,
     },
 
-    /// A `$secret` or `$seal` object was not in the v1 shape.
-    #[error("secret envelope is not vael:enc:v1")]
+    /// A `$secret` or `$seal` object was not in the v2 shape.
+    #[error("secret envelope is not vael:enc:v2; legacy state requires explicit migration")]
     InvalidEnvelope,
 
     /// A state document was missing a required field or was not JSON.
     #[error("state document is invalid")]
     InvalidDocument,
+
+    /// An old, lossy resource filename requires explicit migration.
+    #[error("legacy resource filename requires explicit migration before use")]
+    LegacyLayout,
 
     /// `project` or `stage` was empty or not a single path segment.
     #[error("invalid project or stage name")]
@@ -42,8 +46,8 @@ pub enum StateError {
     #[error("resource name is empty")]
     InvalidFqn,
 
-    /// The document `fqn` did not match the path being written.
-    #[error("resource document fqn does not match the write target")]
+    /// The document `fqn` did not match the requested resource identity.
+    #[error("resource document fqn does not match the requested target")]
     FqnMismatch,
 
     /// Another run holds the scope lock.

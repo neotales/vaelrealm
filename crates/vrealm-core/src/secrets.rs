@@ -32,8 +32,19 @@ impl SecretRef {
 ///
 /// Debug output shows the entry count, never the values.
 pub struct SecretVaultArena {
-    next_id: u64,
-    entries: HashMap<String, Zeroizing<String>>,
+    generation: String,
+    entries: HashMap<String, SecretEntry>,
+}
+
+struct SecretEntry {
+    plaintext: Zeroizing<String>,
+    is_ephemeral: bool,
+}
+
+fn capability_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("secret capability entropy unavailable");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl fmt::Debug for SecretVaultArena {
@@ -53,29 +64,67 @@ impl Default for SecretVaultArena {
 
 impl SecretVaultArena {
     /// An empty arena.
+    ///
+    /// # Panics
+    ///
+    /// Fails closed if OS entropy is unavailable for the arena generation nonce.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            next_id: 1,
+            generation: capability_nonce(),
             entries: HashMap::new(),
         }
     }
 
     /// Stores `plaintext` and returns a fresh handle.
     ///
-    /// The handle id is an opaque counter. It is not derived from the secret.
+    /// The handle is an unpredictable, arena-scoped capability, not a secret digest.
+    ///
+    /// # Panics
+    ///
+    /// Fails closed if OS entropy is unavailable.
     pub fn insert(&mut self, plaintext: impl Into<String>) -> SecretRef {
-        let id = format!("sec-{:016x}", self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        self.entries
-            .insert(id.clone(), Zeroizing::new(plaintext.into()));
+        self.insert_classified(plaintext, false)
+    }
+
+    /// Stores a secret with an authoritative persistence class.
+    ///
+    /// # Panics
+    ///
+    /// Fails closed if OS entropy is unavailable.
+    pub fn insert_classified(
+        &mut self,
+        plaintext: impl Into<String>,
+        is_ephemeral: bool,
+    ) -> SecretRef {
+        let id = loop {
+            let id = format!("sec-{}-{}", self.generation, capability_nonce());
+            if !self.entries.contains_key(&id) {
+                break id;
+            }
+        };
+        self.entries.insert(
+            id.clone(),
+            SecretEntry {
+                plaintext: Zeroizing::new(plaintext.into()),
+                is_ephemeral,
+            },
+        );
         SecretRef { id }
     }
 
     /// Borrows the plaintext for `secret`, if this arena minted it.
     #[must_use]
     pub fn resolve<'a>(&'a self, secret: &SecretRef) -> Option<&'a str> {
-        self.entries.get(&secret.id).map(|value| value.as_str())
+        self.entries
+            .get(&secret.id)
+            .map(|value| value.plaintext.as_str())
+    }
+
+    /// Returns the arena-owned persistence class, or `None` for a foreign handle.
+    #[must_use]
+    pub fn is_ephemeral(&self, secret: &SecretRef) -> Option<bool> {
+        self.entries.get(&secret.id).map(|entry| entry.is_ephemeral)
     }
 
     /// Replaces every secret-ref object with its plaintext JSON string.
@@ -94,7 +143,7 @@ impl SecretVaultArena {
                 .entries
                 .get(&id)
                 .ok_or(CoreError::UnknownSecret { id })?;
-            return Ok(Value::String(plaintext.to_string()));
+            return Ok(Value::String(plaintext.plaintext.to_string()));
         }
         match value {
             Value::Object(map) => {
@@ -124,7 +173,7 @@ impl SecretVaultArena {
     pub fn scrub_json(&self, value: &Value) -> Value {
         let redactor = SecretRedactor::new();
         for plaintext in self.entries.values() {
-            redactor.register(plaintext.as_str());
+            redactor.register(plaintext.plaintext.as_str());
         }
         scrub_value(value, &redactor)
     }
@@ -222,6 +271,23 @@ impl SecretRedactor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handles_are_arena_scoped_capabilities() {
+        let mut first = SecretVaultArena::new();
+        let mut second = SecretVaultArena::new();
+        let handle = first.insert("first");
+        let other = second.insert("second");
+        assert_ne!(handle.id, other.id);
+        assert!(second.resolve(&handle).is_none());
+        assert!(
+            first
+                .resolve(&SecretRef {
+                    id: "sec-0000000000000001".into()
+                })
+                .is_none()
+        );
+    }
 
     #[test]
     fn arena_round_trips_and_scrubs() {

@@ -2,7 +2,7 @@
 //!
 //! `scope.key.age` is an age file whose payload is the 32-byte scope DEK.
 //! Each secret field derives its own subkey and binds
-//! `project|stage|fqn|field_path|kid` as associated data, so a ciphertext
+//! length-framed scope/resource components and a JSON Pointer as associated data, so a ciphertext
 //! moved to another field or resource fails Poly1305 authentication.
 
 use std::fmt;
@@ -23,13 +23,13 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::StateError;
 
 /// Envelope version stored in `$secret`.
-pub const SECRET_VERSION: &str = "vael:enc:v1";
+pub const SECRET_VERSION: &str = "vael:enc:v2";
 
 /// Algorithm name stored in `$secret` envelopes.
 pub const SECRET_ALG: &str = "xchacha20poly1305";
 
-const SUBKEY_INFO_PREFIX: &str = "vaelrealm:v1:";
-const MAC_INFO: &[u8] = b"vaelrealm:v1:ephemeral-mac";
+const SUBKEY_INFO_PREFIX: &str = "vaelrealm:v2:field-key";
+const MAC_INFO: &[u8] = b"vaelrealm:v2:ephemeral-mac";
 
 /// A 32-byte scope data-encryption key.
 ///
@@ -253,7 +253,59 @@ impl<'a> FieldCipher<'a> {
         self.open_at(value, "")
     }
 
-    /// Encrypts one plaintext field, optionally preserving `prior` ciphertext.
+    /// Produces field-bound, DEK-keyed comparison tokens without exposing plaintext.
+    ///
+    /// Accepts desired `$seal`/`$ephemeral` markers or persisted envelopes/hashes.
+    /// Paths use RFC 6901 JSON Pointer encoding, exactly as sealing does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an authentication or envelope error for invalid persisted secrets.
+    pub fn comparison_json(&self, value: &Value) -> Result<Value, StateError> {
+        self.comparison_at(value, "")
+    }
+
+    fn comparison_at(&self, value: &Value, path: &str) -> Result<Value, StateError> {
+        if let Some(plaintext) = seal_plaintext(value)? {
+            return Ok(serde_json::json!({"$secretDigest": self.mac_hex(path, &plaintext)?}));
+        }
+        if is_secret(value) {
+            let plaintext = self.open_field(path, value)?;
+            return Ok(serde_json::json!({"$secretDigest": self.mac_hex(path, &plaintext)?}));
+        }
+        if let Some(plaintext) = ephemeral_plaintext(value)? {
+            return Ok(
+                serde_json::json!({"$ephemeralHash": self.ephemeral_hash(path, &plaintext)?["$ephemeralHash"]}),
+            );
+        }
+        if is_ephemeral_hash(value) {
+            return Ok(serde_json::json!({"$ephemeralHash": value["$ephemeralHash"]}));
+        }
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .map(|(key, child)| {
+                    Ok((
+                        key.clone(),
+                        self.comparison_at(child, &join_path(path, key))?,
+                    ))
+                })
+                .collect::<Result<Map<_, _>, StateError>>()
+                .map(Value::Object),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, child)| {
+                    self.comparison_at(child, &join_path(path, &index.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            other => Ok(other.clone()),
+        }
+    }
+
+    /// Encrypts one plaintext field at an RFC 6901 JSON Pointer, optionally
+    /// preserving `prior` ciphertext.
     ///
     /// # Errors
     ///
@@ -279,7 +331,7 @@ impl<'a> FieldCipher<'a> {
     ///
     /// Returns [`StateError::FieldAuth`] when the tag does not match this
     /// field's associated data, and [`StateError::InvalidEnvelope`] when the
-    /// object is not a v1 secret.
+    /// object is not a v2 secret.
     pub fn open_field(
         &self,
         field_path: &str,
@@ -301,7 +353,7 @@ impl<'a> FieldCipher<'a> {
                 &nonce,
                 Payload {
                     msg: &parsed.ciphertext,
-                    aad: aad.as_bytes(),
+                    aad: &aad,
                 },
             )
             .map_err(|_| StateError::FieldAuth {
@@ -314,10 +366,10 @@ impl<'a> FieldCipher<'a> {
         Ok(Zeroizing::new(text))
     }
 
-    /// Keyed BLAKE3 over a length-prefixed `fqn || field_path || plaintext`.
+    /// Keyed BLAKE3 over length-framed scope, FQN, JSON Pointer and plaintext.
     ///
     /// The mac key is HKDF-SHA256 of the scope DEK with info
-    /// `vaelrealm:v1:ephemeral-mac`. The stored object never contains the
+    /// `vaelrealm:v2:ephemeral-mac`. The stored object never contains the
     /// plaintext or a decryptable ciphertext.
     ///
     /// # Errors
@@ -442,7 +494,7 @@ impl<'a> FieldCipher<'a> {
                 &nonce,
                 Payload {
                     msg: plaintext.as_bytes(),
-                    aad: aad.as_bytes(),
+                    aad: &aad,
                 },
             )
             .map_err(|_| StateError::FieldAuth {
@@ -460,11 +512,13 @@ impl<'a> FieldCipher<'a> {
 
     fn mac_hex(&self, field_path: &str, plaintext: &str) -> Result<String, StateError> {
         let mut mac_key = derive_mac_key(self.dek.as_bytes())?;
-        let framed = length_prefixed(&[
+        let framed = Zeroizing::new(length_prefixed(&[
+            self.project.as_bytes(),
+            self.stage.as_bytes(),
             self.fqn.as_bytes(),
             field_path.as_bytes(),
             plaintext.as_bytes(),
-        ]);
+        ]));
         let digest = keyed_hash(&mac_key, &framed);
         mac_key.zeroize();
         Ok(digest.to_hex().to_string())
@@ -542,7 +596,7 @@ fn ephemeral_plaintext(value: &Value) -> Result<Option<Zeroizing<String>>, State
 }
 
 fn is_secret(value: &Value) -> bool {
-    value.get("$secret").and_then(Value::as_str) == Some(SECRET_VERSION)
+    value.get("$secret").is_some()
 }
 
 fn is_ephemeral_hash(value: &Value) -> bool {
@@ -553,15 +607,19 @@ fn is_ephemeral_hash(value: &Value) -> bool {
 }
 
 fn join_path(prefix: &str, key: &str) -> String {
-    if prefix.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{prefix}.{key}")
-    }
+    let escaped = key.replace('~', "~0").replace('/', "~1");
+    format!("{prefix}/{escaped}")
 }
 
-fn associated_data(project: &str, stage: &str, fqn: &str, field_path: &str, kid: &str) -> String {
-    format!("{project}|{stage}|{fqn}|{field_path}|{kid}")
+fn associated_data(project: &str, stage: &str, fqn: &str, field_path: &str, kid: &str) -> Vec<u8> {
+    length_prefixed(&[
+        SECRET_VERSION.as_bytes(),
+        project.as_bytes(),
+        stage.as_bytes(),
+        fqn.as_bytes(),
+        field_path.as_bytes(),
+        kid.as_bytes(),
+    ])
 }
 
 fn derive_subkey(
@@ -569,8 +627,12 @@ fn derive_subkey(
     fqn: &str,
     field_path: &str,
 ) -> Result<Zeroizing<[u8; 32]>, StateError> {
-    let info = format!("{SUBKEY_INFO_PREFIX}{fqn}:{field_path}");
-    hkdf_expand(dek, info.as_bytes())
+    let info = length_prefixed(&[
+        SUBKEY_INFO_PREFIX.as_bytes(),
+        fqn.as_bytes(),
+        field_path.as_bytes(),
+    ]);
+    hkdf_expand(dek, &info)
 }
 
 fn derive_mac_key(dek: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, StateError> {
@@ -588,7 +650,7 @@ fn hkdf_expand(dek: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32]>, State
 fn length_prefixed(parts: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::new();
     for part in parts {
-        let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+        let len = part.len() as u64;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(part);
     }
@@ -611,6 +673,51 @@ fn random_array<const N: usize>() -> Result<[u8; N], StateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Critical codec boundary: different JSON locations must authenticate differently.
+    #[test]
+    fn literal_dotted_key_cannot_transplant_into_nested_field() {
+        let dek = ScopeDek::generate().expect("dek");
+        let cipher = cipher(&dek, "resource");
+        let literal = cipher
+            .seal_json(&serde_json::json!({"a.b": {"$seal":"value"}}), None)
+            .unwrap();
+        let transplanted = serde_json::json!({"a": {"b": literal["a.b"]}});
+        assert!(cipher.open_json(&transplanted).is_err());
+        assert_ne!(
+            associated_data("proj", "prod", "resource", "/a.b", "kid"),
+            associated_data("proj", "prod", "resource", "/a/b", "kid")
+        );
+        assert_ne!(
+            derive_subkey(dek.as_bytes(), "resource", "/a.b")
+                .unwrap()
+                .as_ref(),
+            derive_subkey(dek.as_bytes(), "resource", "/a/b")
+                .unwrap()
+                .as_ref()
+        );
+        assert_ne!(
+            associated_data("a|b", "c", "resource", "/a", "kid"),
+            associated_data("a", "b|c", "resource", "/a", "kid")
+        );
+        for (literal_key, nested_key) in [("a/b", "a"), ("a~b", "a~0b"), ("", "a")] {
+            let source = serde_json::json!({literal_key: {"$seal": "value"}});
+            let sealed = cipher.seal_json(&source, None).unwrap();
+            assert_eq!(cipher.open_json(&sealed).unwrap(), source);
+            assert!(
+                cipher
+                    .open_json(&serde_json::json!({nested_key: {"": sealed[literal_key]}}))
+                    .is_err()
+            );
+        }
+        assert_eq!(join_path("", ""), "/");
+        assert_eq!(join_path("", "a~/b"), "/a~0~1b");
+        assert_ne!(join_path("", "a/b"), join_path("/a", "b"));
+        assert_ne!(
+            cipher.ephemeral_hash("/a.b", "value").unwrap(),
+            cipher.ephemeral_hash("/a/b", "value").unwrap()
+        );
+    }
 
     fn cipher<'a>(dek: &'a ScopeDek, fqn: &'a str) -> FieldCipher<'a> {
         FieldCipher::new("proj", "prod", fqn, "dek-2026-12-01", dek)

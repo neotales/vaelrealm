@@ -11,6 +11,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,13 +31,17 @@ struct TempRoot(PathBuf);
 
 impl TempRoot {
     fn new() -> Self {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("vrealm-milestone-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&path).expect("temp root");
+        let path = std::env::temp_dir().join(format!(
+            "vrealm-milestone-{nanos}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).expect("exclusive temp root");
         Self(path)
     }
 
@@ -1162,7 +1167,17 @@ fn psql(name: &str, sql: &str) -> String {
 
 async fn wait_for_postgres(name: &str) {
     for _ in 0..120 {
-        let ready = docker(&["exec", name, "pg_isready", "-U", "postgres"]);
+        // The image's bootstrap server accepts Unix sockets before the final
+        // TCP server starts. Socket readiness is not readiness for host SQL.
+        let ready = docker(&[
+            "exec",
+            name,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "postgres",
+        ]);
         if ready.status.success() {
             return;
         }
@@ -1345,6 +1360,54 @@ async fn postgres_provider_live_lifecycle() {
     assert_eq!(
         psql(&name, "SELECT 1 FROM pg_roles WHERE rolname = 'vrealm_app'"),
         ""
+    );
+
+    // pgQuery is an observation capability, not arbitrary SQL execution:
+    // PostgreSQL itself must reject writes, including statements with RETURNING.
+    let probe = format!(
+        r#"
+        import {{ realm }} from "vael:realm";
+        import {{ sql }} from "vael:realm/sql";
+        const conn = {{
+          host: "127.0.0.1", port: {port}, user: "postgres",
+          password: realm.secret("vrealm_admin_pass"), database: "postgres",
+          allowLoopbackPlaintext: true
+        }};
+        realm.resource("pg/readonly", {{
+          type: "test:readonly", inputs: {{}},
+          async read() {{
+            const mode = await sql.pgQuery(conn, "SELECT current_setting('transaction_read_only') AS mode");
+            if (mode.rows[0].mode !== "on") throw new Error("query transaction is writable");
+            for (const statement of [
+              "CREATE TABLE vrealm_readonly_probe(id integer)",
+              "INSERT INTO vrealm_readonly_target VALUES (1) RETURNING id"
+            ]) {{
+              let rejected = false;
+              try {{ await sql.pgQuery(conn, statement); }} catch (_) {{ rejected = true; }}
+              if (!rejected) throw new Error("query accepted a mutation");
+            }}
+            return null;
+          }}
+        }});
+    "#
+    );
+    psql(&name, "CREATE TABLE vrealm_readonly_target(id integer)");
+    fs::write(root.entry(), probe).expect("readonly topology");
+    engine
+        .load(&root.entry())
+        .await
+        .expect("load readonly probe");
+    engine
+        .plan(ExecutionMode::Reconcile, OnDrift::Autofix)
+        .await
+        .expect("readonly plan");
+    assert_eq!(
+        psql(&name, "SELECT to_regclass('vrealm_readonly_probe') IS NULL"),
+        "t"
+    );
+    assert_eq!(
+        psql(&name, "SELECT count(*) FROM vrealm_readonly_target"),
+        "0"
     );
 }
 

@@ -19,7 +19,7 @@ use vrealm_state::{
 
 use crate::convert::{host_to_json, json_to_host};
 use crate::error::{DriftBlock, DriftEntry, EngineError};
-use crate::host::{RealmHostState, RegisteredResource, build_host_modules, normalize_for_diff};
+use crate::host::{ExecutionPhase, RealmHostState, RegisteredResource, build_host_modules};
 
 const LOCK_TTL: Duration = Duration::from_secs(300);
 const LOCK_OWNER: &str = "vrealm-engine";
@@ -127,6 +127,7 @@ struct PlanStep {
 struct ScopeState {
     dek: ScopeDek,
     kid: String,
+    persisted: bool,
 }
 
 /// A read hook's interpreted result.
@@ -251,6 +252,7 @@ impl VrealmEngine {
     /// Returns [`EngineError::Load`] when the module fails to evaluate, and
     /// [`EngineError::Core`] when the captured graph is invalid.
     pub async fn load(&mut self, entry_path: &Path) -> Result<LoadedTopology, EngineError> {
+        let _phase = self.host.enter_phase(ExecutionPhase::Load);
         self.reset_phase_one();
 
         let options = RuntimeOptions::new()
@@ -328,6 +330,7 @@ impl VrealmEngine {
     ///
     /// Returns [`EngineError`] for hook, state, or lock failures.
     pub async fn destroy(&mut self) -> Result<DestroyReport, EngineError> {
+        let _phase = self.host.enter_phase(ExecutionPhase::Destroy);
         self.require_loaded()?;
         let lease = self.acquire_lock("destroy")?;
         let outcome = self.destroy_inner().await;
@@ -337,11 +340,6 @@ impl VrealmEngine {
 
     fn reset_phase_one(&mut self) {
         *self.host.arena.lock().expect("secret arena poisoned") = SecretVaultArena::new();
-        self.host
-            .ephemeral_ids
-            .lock()
-            .expect("ephemeral ids poisoned")
-            .clear();
         self.host
             .registry
             .lock()
@@ -367,15 +365,36 @@ impl VrealmEngine {
         mode: ExecutionMode,
         on_drift: OnDrift,
     ) -> Result<(ExecutionPlan, Vec<PlanStep>), EngineError> {
+        let _phase = self.host.enter_phase(ExecutionPhase::Plan);
         self.require_loaded()?;
         let host = Arc::clone(&self.host);
         let backend = Arc::clone(&self.backend);
         let registry = self.registry.clone();
+        // Validate the complete state layout before invoking any provider read.
+        let stored = backend.list_resources(&self.config.project, &self.config.stage)?;
+        // Planning may need a keyed digest before the first apply. A fresh DEK
+        // stays memory-only until a mutation is persisted.
+        self.ensure_scope()?;
+        let scope = self.scope.as_ref().expect("scope loaded");
 
         let specs = registry
             .values()
-            .map(spec_of)
-            .collect::<Vec<ResourceSpec>>();
+            .map(|resource| {
+                let mut spec = spec_of(resource);
+                let storage = host
+                    .storage_inputs(&resource.inputs)
+                    .map_err(EngineError::InvalidArgument)?;
+                let cipher = FieldCipher::new(
+                    &self.config.project,
+                    &self.config.stage,
+                    &resource.fqn,
+                    &scope.kid,
+                    &scope.dek,
+                );
+                spec.inputs = cipher.comparison_json(&storage)?;
+                Ok(spec)
+            })
+            .collect::<Result<Vec<ResourceSpec>, EngineError>>()?;
         let specs_by_fqn: BTreeMap<String, ResourceSpec> = specs
             .iter()
             .map(|spec| (spec.fqn.clone(), spec.clone()))
@@ -392,11 +411,10 @@ impl VrealmEngine {
                 priors.insert(fqn.clone(), record);
             }
         }
-
-        if !priors.is_empty() {
-            self.ensure_scope()?;
-            let scope = self.scope.as_ref().expect("scope loaded");
-            for (fqn, record) in &mut priors {
+        let comparison_priors: BTreeMap<String, ResourceRecord> = priors
+            .iter()
+            .map(|(fqn, prior)| {
+                let mut compared = prior.clone();
                 let cipher = FieldCipher::new(
                     &self.config.project,
                     &self.config.stage,
@@ -404,10 +422,10 @@ impl VrealmEngine {
                     &scope.kid,
                     &scope.dek,
                 );
-                let opened = cipher.open_json(&record.inputs)?;
-                record.inputs = normalize_for_diff(&opened);
-            }
-        }
+                compared.inputs = cipher.comparison_json(&prior.inputs)?;
+                Ok((fqn.clone(), compared))
+            })
+            .collect::<Result<_, StateError>>()?;
 
         let outputs: BTreeMap<String, Value> = priors
             .iter()
@@ -556,7 +574,14 @@ impl VrealmEngine {
                 Observation::Present(value) => value,
                 Observation::Absent => &absent,
             });
-            let action = diff_resource(Some(&spec), prior.as_ref(), observation, on_drift);
+            // Preserve original sealed priors for persistence; only the private
+            // comparison copy contains keyed tokens. Never diff display redaction.
+            let action = diff_resource(
+                Some(&spec),
+                comparison_priors.get(fqn),
+                observation,
+                on_drift,
+            );
             let input_hash = current_hashes.get(fqn).cloned().unwrap_or_default();
             steps.push(PlanStep {
                 fqn: fqn.clone(),
@@ -570,7 +595,6 @@ impl VrealmEngine {
 
         // Orphans: present in state, absent from code. Reverse lexical order is
         // the deterministic reverse of the stored (sorted) listing.
-        let stored = backend.list_resources(&self.config.project, &self.config.stage)?;
         let mut orphans: Vec<String> = stored
             .into_iter()
             .filter(|fqn| !registry.contains_key(fqn))
@@ -619,6 +643,7 @@ impl VrealmEngine {
         if plan.has_drift_error() {
             return Err(EngineError::DriftBlocked(drift_block(&steps)));
         }
+        let _phase = self.host.enter_phase(ExecutionPhase::Apply);
 
         let mut outputs: BTreeMap<String, Value> = steps
             .iter()
@@ -781,6 +806,7 @@ impl VrealmEngine {
 
     fn persist(&mut self, step: &PlanStep, mutated: &HookOutput) -> Result<u64, EngineError> {
         self.ensure_scope()?;
+        self.persist_scope()?;
         let resource = step
             .resource
             .as_ref()
@@ -939,21 +965,37 @@ impl VrealmEngine {
                     .read_scope_meta(&self.config.project, &self.config.stage)?
                     .and_then(|meta| meta.get("kid").and_then(Value::as_str).map(str::to_owned))
                     .unwrap_or_else(|| "dek".to_owned());
-                self.scope = Some(ScopeState { dek, kid });
+                self.scope = Some(ScopeState {
+                    dek,
+                    kid,
+                    persisted: true,
+                });
             }
             None => {
                 let dek = ScopeDek::generate()?;
-                let wrapped = dek.wrap_for(&[&self.config.age_party])?;
-                self.backend
-                    .write_scope_key(&self.config.project, &self.config.stage, &wrapped)?;
                 let kid = format!("dek-{}", now_unix());
-                self.backend.write_scope_meta(
-                    &self.config.project,
-                    &self.config.stage,
-                    &serde_json::json!({ "kid": kid }),
-                )?;
-                self.scope = Some(ScopeState { dek, kid });
+                self.scope = Some(ScopeState {
+                    dek,
+                    kid,
+                    persisted: false,
+                });
             }
+        }
+        Ok(())
+    }
+
+    fn persist_scope(&mut self) -> Result<(), EngineError> {
+        let scope = self.scope.as_mut().expect("scope loaded");
+        if !scope.persisted {
+            let wrapped = scope.dek.wrap_for(&[&self.config.age_party])?;
+            self.backend
+                .write_scope_key(&self.config.project, &self.config.stage, &wrapped)?;
+            self.backend.write_scope_meta(
+                &self.config.project,
+                &self.config.stage,
+                &serde_json::json!({"kid": scope.kid}),
+            )?;
+            scope.persisted = true;
         }
         Ok(())
     }
@@ -979,7 +1021,7 @@ fn spec_of(resource: &RegisteredResource) -> ResourceSpec {
     let mut spec = ResourceSpec::new(
         resource.fqn.clone(),
         resource.resource_type.clone(),
-        normalize_for_diff(&resource.inputs),
+        resource.inputs.clone(),
     );
     spec.depends_on = resource.depends_on.clone();
     spec.aliases = resource.aliases.clone();

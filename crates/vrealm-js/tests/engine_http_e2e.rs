@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,13 +22,17 @@ struct TempRoot(PathBuf);
 
 impl TempRoot {
     fn new() -> Self {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("vrealm-js-test-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&path).expect("temp root");
+        let path = std::env::temp_dir().join(format!(
+            "vrealm-js-test-{nanos}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).expect("exclusive temp root");
         Self(path)
     }
 
@@ -142,6 +147,15 @@ async fn handle_connection(
 fn dispatch(request: &Request, state: &Arc<Mutex<ServerState>>) -> Response {
     let mut state = state.lock().expect("server state poisoned");
     match (request.method.as_str(), request.path.as_str()) {
+        (_, "/redirect302" | "/redirect307") => Response {
+            status: if request.path == "/redirect302" {
+                302
+            } else {
+                307
+            },
+            headers: vec![("Location".into(), "/widget".into())],
+            body: Vec::new(),
+        },
         ("GET", "/widget") => {
             state.gets += 1;
             let Some(item) = state.item.clone() else {
@@ -343,6 +357,420 @@ fn resource_files(root: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort();
     paths
+}
+
+fn engine(root: &TempRoot) -> VrealmEngine {
+    VrealmEngine::new(EngineConfig {
+        project: "test".into(),
+        stage: "stage".into(),
+        state_root: root.path().clone(),
+        age_party: AgeParty::generate().unwrap(),
+        telemetry_sink: Arc::new(InMemoryTelemetrySink::new(512)),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn redirects_return_directly_without_replaying_headers_or_body() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, state.clone()));
+    let root = TempRoot::new();
+    let entry = root.path().join("redirect.ts");
+    let mut engine = engine(&root);
+    for insecure in [false, true] {
+        for status in [302, 307] {
+            fs::write(
+                &entry,
+                format!(
+                    r#"
+                import {{ realm }} from "vael:realm";
+                import {{ http }} from "vael:realm/http";
+                realm.resource("test/redirect-{insecure}-{status}", {{
+                  type: "test:redirect", inputs: {{}},
+                  async create() {{
+                    const response = await http.post("http://{address}/redirect{status}", {{
+                      headers: {{ "x-api-key": realm.secret("redirect-header-secret") }},
+                      body: realm.secret("redirect-body-secret"),
+                      insecureSkipVerify: {insecure}
+                    }});
+                    if (response.status !== {status}) throw new Error("redirect followed");
+                    return {{ status: response.status }};
+                  }}
+                }});
+            "#
+                ),
+            )
+            .unwrap();
+            engine.load(&entry).await.unwrap();
+            engine
+                .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
+                .await
+                .unwrap();
+            let remote = state.lock().unwrap();
+            assert_eq!(remote.mutations(), (0, 0, 0));
+            assert_eq!(remote.gets, 0);
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn load_plan_and_drift_block_mutations_before_transport() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, state.clone()));
+    let root = TempRoot::new();
+    let entry = root.path().join("boundary.ts");
+    let mut engine = engine(&root);
+    let prelude = format!(
+        r#"import {{ realm }} from "vael:realm";
+        import {{ http }} from "vael:realm/http";
+        const url = "http://{address}/widget";"#
+    );
+    fs::write(&entry, format!("{prelude}\nawait http.post(url);")).unwrap();
+    let error = engine.load(&entry).await.expect_err("load must block");
+    assert!(
+        error.to_string().contains("forbidden during load"),
+        "{error}"
+    );
+    assert_eq!(state.lock().unwrap().mutations(), (0, 0, 0));
+    fs::write(
+        &entry,
+        format!(
+            r#"{prelude}
+        realm.resource("test/widget", {{
+          type: "test:widget", inputs: {{}},
+          async read() {{ await http.post(url); return null; }},
+          async create() {{ return {{}}; }}
+        }});"#
+        ),
+    )
+    .unwrap();
+    engine.load(&entry).await.unwrap();
+    for mode in [ExecutionMode::Reconcile, ExecutionMode::Observe] {
+        let error = engine
+            .plan(mode, OnDrift::Observe)
+            .await
+            .expect_err("read mutation");
+        assert!(
+            error.to_string().contains("forbidden during plan"),
+            "{error}"
+        );
+    }
+    assert!(engine.drift().await.is_err());
+    assert_eq!(state.lock().unwrap().mutations(), (0, 0, 0));
+    server.abort();
+}
+
+#[tokio::test]
+async fn every_host_mutation_is_guarded_in_load_and_read_hooks() {
+    let root = TempRoot::new();
+    let entry = root.path().join("guard.ts");
+    let mut engine = engine(&root);
+    let imports = r#"import { realm } from "vael:realm";
+        import { http } from "vael:realm/http";
+        import { docker } from "vael:realm/docker";
+        import { sql } from "vael:realm/sql";"#;
+    let mut mutations = vec![
+        "sql.pgExec()".to_owned(),
+        "sql.pgSetRolePassword()".to_owned(),
+        r#"http.request({method: realm.secret("POST"), url: "http://127.0.0.1:1"})"#.to_owned(),
+    ];
+    for operation in [
+        "createContainer",
+        "startContainer",
+        "stopContainer",
+        "removeContainer",
+        "createNetwork",
+        "removeNetwork",
+        "createVolume",
+        "removeVolume",
+        "pullImage",
+    ] {
+        mutations.push(format!("docker.{operation}()"));
+    }
+    for method in ["POST", "PUT", "PATCH", "DELETE", "TRACE", "CUSTOM"] {
+        mutations.push(format!(
+            r#"http.request({{ method: "{method}", url: "http://127.0.0.1:1" }})"#
+        ));
+    }
+    let mut load_calls = mutations.clone();
+    load_calls.extend([
+        "sql.pgQuery()".into(),
+        "docker.listContainers()".into(),
+        "docker.inspectContainer()".into(),
+        "docker.listNetworks()".into(),
+        "docker.listVolumes()".into(),
+        "docker.inspectVolume()".into(),
+        r#"http.get("http://127.0.0.1:1")"#.into(),
+    ]);
+    for call in load_calls {
+        fs::write(&entry, format!("{imports}\nawait {call};")).unwrap();
+        let error = engine
+            .load(&entry)
+            .await
+            .expect_err("load operation blocked");
+        assert!(
+            error.to_string().contains("forbidden during load"),
+            "{call}: {error}"
+        );
+    }
+    for hook in ["read", "batchRead"] {
+        for call in &mutations {
+            fs::write(
+                &entry,
+                format!(
+                    r#"{imports}
+                realm.resource("test/guard", {{
+                  type: "test:guard", inputs: {{}},
+                  async {hook}() {{ await {call}; return null; }},
+                  async create() {{ return {{}}; }}
+                }});
+            "#
+                ),
+            )
+            .unwrap();
+            engine.load(&entry).await.unwrap();
+            for mode in [ExecutionMode::Reconcile, ExecutionMode::Observe] {
+                let error = engine
+                    .plan(mode, OnDrift::Observe)
+                    .await
+                    .expect_err("mutation blocked");
+                assert!(
+                    error.to_string().contains("forbidden during plan"),
+                    "{hook} {call}: {error}"
+                );
+            }
+            // Apply's preliminary reads must not inherit apply-time authority.
+            let error = engine
+                .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
+                .await
+                .expect_err("apply read blocked");
+            assert!(
+                error.to_string().contains("forbidden during plan"),
+                "{hook} {call}: {error}"
+            );
+        }
+    }
+    assert!(resource_files(root.path()).is_empty());
+    assert!(!root.path().join("state").exists(), "planning wrote state");
+}
+
+#[tokio::test]
+async fn http_bounds_declared_and_chunked_bodies_and_stalled_responses() {
+    for kind in ["declared", "chunked", "stalled"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await.unwrap();
+            match kind {
+                "declared" => {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16777217\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+                "chunked" => {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                        .await
+                        .unwrap();
+                    let chunk = vec![b'x'; 1024 * 1024];
+                    for _ in 0..17 {
+                        if socket.write_all(b"100000\r\n").await.is_err()
+                            || socket.write_all(&chunk).await.is_err()
+                            || socket.write_all(b"\r\n").await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let _ = socket.write_all(b"0\r\n\r\n").await;
+                }
+                _ => {
+                    // Send headers, then stall the body (not just connection setup).
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+                        .await
+                        .unwrap();
+                    std::future::pending::<()>().await;
+                }
+            }
+        });
+        let root = TempRoot::new();
+        let entry = root.path().join("budget.ts");
+        let mut engine = engine(&root);
+        fs::write(
+            &entry,
+            format!(
+                r#"
+            import {{ realm }} from "vael:realm";
+            import {{ http }} from "vael:realm/http";
+            realm.resource("test/budget", {{
+              type: "test:budget", inputs: {{}},
+              async create() {{
+                return await http.get("http://{address}", {{
+                  timeoutMs: {}, maxRetries: 0
+                }});
+              }}
+            }});
+        "#,
+                if kind == "stalled" { 100 } else { 5000 }
+            ),
+        )
+        .unwrap();
+        engine.load(&entry).await.unwrap();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            engine.apply(ExecutionMode::Reconcile, OnDrift::Autofix),
+        )
+        .await
+        .expect("finite deadline")
+        .expect_err("body bound");
+        let message = error.to_string();
+        if kind == "stalled" {
+            assert!(
+                message.contains("deadline") || message.contains("timed out"),
+                "{message}"
+            );
+        } else {
+            assert!(message.contains("exceeds 16 MiB"), "{message}");
+        }
+        assert!(resource_files(root.path()).is_empty());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn secret_and_ephemeral_rotations_update_remote_without_plaintext_state() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, state.clone()));
+    let root = TempRoot::new();
+    let entry = root.path().join("rotation.ts");
+    let mut engine = engine(&root);
+    let topology = |persistent: &str, ephemeral: &str| {
+        format!(
+            r#"
+        import {{ realm }} from "vael:realm";
+        import {{ http }} from "vael:realm/http";
+        async function send(ctx) {{
+          await http.put("http://{address}/widget", {{
+            json: {{ name: ctx.inputs.bootstrap, value: ctx.inputs.password }}
+          }});
+          return {{ id: "widget" }};
+        }}
+        realm.resource("test/widget", {{
+          type: "test:widget",
+          inputs: {{ password: realm.secret("{persistent}"),
+                     bootstrap: realm.ephemeralSecret("{ephemeral}"), revision: 1 }},
+          create: send, update: send, async read() {{ return null; }}
+        }});
+    "#
+        )
+    };
+    let mut previous_hash = String::new();
+    for (index, (persistent, ephemeral)) in [
+        ("persistent-one", "ephemeral-one"),
+        ("persistent-two", "ephemeral-one"),
+        ("persistent-two", "ephemeral-two"),
+        ("persistent-three", "ephemeral-two"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut source = topology(persistent, ephemeral);
+        if index == 3 {
+            source = source.replace(
+                "create: send",
+                r#"replaceOnChange: ["password"], create: send"#,
+            );
+        }
+        fs::write(&entry, &source).unwrap();
+        engine.load(&entry).await.unwrap();
+        let plan = engine
+            .plan(ExecutionMode::Reconcile, OnDrift::Autofix)
+            .await
+            .unwrap();
+        if index == 0 {
+            assert!(matches!(plan.actions[0].action, PlanAction::Create));
+        } else if index == 3 {
+            assert!(
+                matches!(plan.actions[0].action, PlanAction::Replace { .. }),
+                "{plan:?}"
+            );
+        } else {
+            assert!(
+                matches!(plan.actions[0].action, PlanAction::Update { .. }),
+                "{plan:?}"
+            );
+        }
+        let display = format!("{plan:?}");
+        assert!(!display.contains(persistent));
+        assert!(!display.contains(ephemeral));
+        engine
+            .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
+            .await
+            .unwrap();
+        {
+            let remote = state.lock().unwrap();
+            let item = remote.item.as_ref().unwrap();
+            assert_eq!(item.value, persistent);
+            assert_eq!(item.name, ephemeral);
+        }
+        let file = &resource_files(root.path())[0];
+        let bytes = fs::read(file).unwrap();
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        let hash = record["inputHash"].as_str().unwrap().to_owned();
+        assert_ne!(hash, previous_hash);
+        previous_hash = hash;
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!text.contains(persistent));
+        assert!(!text.contains(ephemeral));
+        assert!(
+            record["inputs"]["bootstrap"]
+                .get("$ephemeralHash")
+                .is_some()
+        );
+        // Reload mints fresh handles; identity must still depend on secret value.
+        engine.load(&entry).await.unwrap();
+        assert!(
+            engine
+                .plan(ExecutionMode::Reconcile, OnDrift::Autofix)
+                .await
+                .unwrap()
+                .is_noop()
+        );
+        assert!(
+            engine
+                .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
+                .await
+                .unwrap()
+                .applied
+                .is_empty()
+        );
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        if index == 3 {
+            let original_secret = record["inputs"]["password"].clone();
+            fs::write(&entry, source.replace("revision: 1", "revision: 2")).unwrap();
+            engine.load(&entry).await.unwrap();
+            engine
+                .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
+                .await
+                .unwrap();
+            let updated: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            assert_eq!(
+                updated["inputs"]["password"], original_secret,
+                "unrelated update churned ciphertext"
+            );
+        }
+    }
+    assert_eq!(state.lock().unwrap().puts, 5);
+    server.abort();
 }
 
 #[tokio::test]

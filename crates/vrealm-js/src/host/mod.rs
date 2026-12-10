@@ -6,11 +6,11 @@ pub(crate) mod realm;
 pub(crate) mod sql;
 pub(crate) mod vault;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value;
-use vaeljs_lite_core::{HostModule, JsFunctionHandle};
+use vaeljs_lite_core::{HostError, HostModule, JsFunctionHandle};
 use vrealm_core::{DriftPolicy, SecretRedactor, SecretRef, SecretVaultArena, TelemetrySink};
 use vrealm_state::StateBackend;
 
@@ -22,8 +22,25 @@ pub(crate) const SECRET_KEY: &str = "$vaelSecret";
 /// Marker key for an ephemeral secret handle.
 pub(crate) const EPHEMERAL_SECRET_KEY: &str = "$vaelEphemeralSecret";
 
-/// Placeholder substituted for both secret markers when hashing or diffing.
-pub(crate) const SECRET_SENTINEL: &str = "$vaelSecretPlaceholder";
+/// Host authority is read-only until the engine explicitly enters a mutation phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecutionPhase {
+    Load,
+    Plan,
+    Apply,
+    Destroy,
+}
+
+pub(crate) struct PhaseGuard {
+    phase: Arc<RwLock<ExecutionPhase>>,
+    previous: ExecutionPhase,
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        *self.phase.write().expect("phase poisoned") = self.previous;
+    }
+}
 
 /// A resource captured during phase-1 evaluation.
 #[derive(Clone, Debug)]
@@ -64,8 +81,8 @@ pub(crate) struct RealmHostState {
     pub stage: String,
     /// Process-local secret plaintext.
     pub arena: Mutex<SecretVaultArena>,
-    /// Ids inserted through `realm.ephemeralSecret`.
-    pub ephemeral_ids: Mutex<BTreeSet<String>>,
+    /// Rust-owned execution authority; JavaScript cannot change it.
+    phase: Arc<RwLock<ExecutionPhase>>,
     /// Registered secret substrings, shared with every module.
     pub redactor: Arc<SecretRedactor>,
     /// Resources captured in phase 1.
@@ -100,7 +117,7 @@ impl RealmHostState {
             project,
             stage,
             arena: Mutex::new(SecretVaultArena::new()),
-            ephemeral_ids: Mutex::new(BTreeSet::new()),
+            phase: Arc::new(RwLock::new(ExecutionPhase::Load)),
             redactor: Arc::new(SecretRedactor::new()),
             registry: Mutex::new(BTreeMap::new()),
             exports: Mutex::new(Value::Null),
@@ -111,19 +128,38 @@ impl RealmHostState {
         })
     }
 
+    pub(crate) fn enter_phase(&self, phase: ExecutionPhase) -> PhaseGuard {
+        let mut current = self.phase.write().expect("phase poisoned");
+        let previous = *current;
+        *current = phase;
+        PhaseGuard {
+            phase: Arc::clone(&self.phase),
+            previous,
+        }
+    }
+
+    /// Checked before decoding credentials or constructing any remote transport.
+    pub(crate) fn authorize_remote(&self, read_only: bool) -> Result<(), HostError> {
+        match *self.phase.read().expect("phase poisoned") {
+            ExecutionPhase::Load => Err(HostError::with_code(
+                "EXECUTION_PHASE",
+                "remote operations are forbidden during load",
+            )),
+            ExecutionPhase::Plan if !read_only => Err(HostError::with_code(
+                "EXECUTION_PHASE",
+                "mutating operations are forbidden during plan",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Inserts a secret and returns its handle id.
     pub(crate) fn insert_secret(&self, plaintext: &str, ephemeral: bool) -> String {
         let reference = {
             let mut arena = self.arena.lock().expect("secret arena poisoned");
-            arena.insert(plaintext)
+            arena.insert_classified(plaintext, ephemeral)
         };
         self.redactor.register(plaintext);
-        if ephemeral {
-            self.ephemeral_ids
-                .lock()
-                .expect("ephemeral ids poisoned")
-                .insert(reference.id.clone());
-        }
         reference.id
     }
 
@@ -167,6 +203,7 @@ impl RealmHostState {
 
 /// Replaces secret-marker objects with plaintext strings.
 fn resolve_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String> {
+    validate_secret_marker(arena, value)?;
     if let Some(id) = secret_marker_id(value) {
         let reference = SecretRef { id: id.to_owned() };
         return arena
@@ -195,6 +232,7 @@ fn resolve_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String
 
 /// Replaces secret-marker objects with `$seal` / `$ephemeral` markers.
 fn storage_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String> {
+    validate_secret_marker(arena, value)?;
     if let Some(object) = value.as_object() {
         if let Some(id) = object.get(SECRET_KEY).and_then(Value::as_str) {
             let plaintext = lookup(arena, id)?;
@@ -222,6 +260,26 @@ fn storage_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String
         }
         other => Ok(other.clone()),
     }
+}
+
+fn validate_secret_marker(arena: &SecretVaultArena, value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    if !object.contains_key(SECRET_KEY) && !object.contains_key(EPHEMERAL_SECRET_KEY) {
+        return Ok(());
+    }
+    let id = secret_marker_id(value).ok_or("malformed secret marker")?;
+    if object.len() != 1 {
+        return Err("ambiguous secret marker".into());
+    }
+    let ephemeral = arena
+        .is_ephemeral(&SecretRef { id: id.into() })
+        .ok_or("secret handle is not present in the arena")?;
+    if ephemeral != object.contains_key(EPHEMERAL_SECRET_KEY) {
+        return Err("secret marker persistence class does not match arena entry".into());
+    }
+    Ok(())
 }
 
 fn lookup(arena: &SecretVaultArena, id: &str) -> Result<String, String> {
@@ -300,39 +358,6 @@ pub(crate) fn secret_marker_id(value: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// Returns true when `value` is a persisted or in-memory secret marker.
-fn is_secret_marker(value: &Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.contains_key(SECRET_KEY)
-        || object.contains_key(EPHEMERAL_SECRET_KEY)
-        || object.contains_key("$seal")
-        || object.contains_key("$ephemeralHash")
-}
-
-/// Collapses both sides of a diff to a stable secret placeholder.
-///
-/// A registered secret handle and a decrypted prior secret both become the same
-/// sentinel, so a secret value does not churn the input hash or the diff while
-/// its plaintext never enters the hash preimage.
-pub(crate) fn normalize_for_diff(value: &Value) -> Value {
-    if is_secret_marker(value) {
-        return serde_json::json!({ "$vaelSecret": SECRET_SENTINEL });
-    }
-    match value {
-        Value::Object(map) => {
-            let mut out = serde_json::Map::new();
-            for (key, child) in map {
-                out.insert(key.clone(), normalize_for_diff(child));
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(normalize_for_diff).collect()),
-        other => other.clone(),
-    }
-}
-
 /// Builds every host module, all sharing `state`.
 pub(crate) fn build_host_modules(state: Arc<RealmHostState>) -> Vec<HostModule> {
     vec![
@@ -342,4 +367,36 @@ pub(crate) fn build_host_modules(state: Arc<RealmHostState>) -> Vec<HostModule> 
         sql::module(Arc::clone(&state)),
         vault::module(state),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Critical capability validation boundary; no runtime fixture is necessary.
+    #[test]
+    fn ephemeral_persistence_class_and_marker_shape_are_authoritative() {
+        let mut arena = SecretVaultArena::new();
+        let ephemeral = arena.insert_classified("ephemeral-value", true);
+        let persistent = arena.insert("persistent-value");
+        let valid = serde_json::json!({EPHEMERAL_SECRET_KEY: ephemeral.id});
+        assert_eq!(
+            storage_with(&arena, &valid).unwrap(),
+            serde_json::json!({"$ephemeral": "ephemeral-value"})
+        );
+        for forged in [
+            serde_json::json!({SECRET_KEY: ephemeral.id}),
+            serde_json::json!({EPHEMERAL_SECRET_KEY: persistent.id}),
+            serde_json::json!({SECRET_KEY: persistent.id, EPHEMERAL_SECRET_KEY: ephemeral.id}),
+            serde_json::json!({SECRET_KEY: persistent.id, "extra": true}),
+            serde_json::json!({SECRET_KEY: 1}),
+            serde_json::json!({SECRET_KEY: "sec-0000000000000001"}),
+        ] {
+            assert!(storage_with(&arena, &forged).is_err());
+            assert!(resolve_with(&arena, &forged).is_err());
+        }
+        let mut other = SecretVaultArena::new();
+        other.insert("other-value");
+        assert!(storage_with(&other, &valid).is_err());
+    }
 }

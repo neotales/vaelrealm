@@ -12,7 +12,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use neotales_dbapi::{DbType, Parameter, Pool, QueryOptions, Row, RowLimit, Value as DbValue};
+use neotales_dbapi::{
+    DbType, Parameter, Pool, QueryOptions, Row, RowLimit, TxOptions, Value as DbValue,
+};
 use neotales_dbapi_postgres::{Config, PoolOptions, PostgresPool, Profile};
 use serde_json::Value;
 use vaeljs_lite_core::{HostError, HostModule, HostValue};
@@ -55,6 +57,7 @@ async fn dispatch(
     args: Vec<HostValue>,
 ) -> Result<HostValue, HostError> {
     let operation = if query { "pgQuery" } else { "pgExec" };
+    state.authorize_remote(query)?;
     dispatch_traced(state, operation, run(state, query, args)).await
 }
 
@@ -62,6 +65,7 @@ async fn dispatch_set_role_password(
     state: &RealmHostState,
     args: Vec<HostValue>,
 ) -> Result<HostValue, HostError> {
+    state.authorize_remote(false)?;
     dispatch_traced(
         state,
         "pgSetRolePassword",
@@ -132,12 +136,28 @@ async fn run(
         let options = QueryOptions::new().bind_vec(parameters).limit(
             RowLimit::new(FETCH_ROWS, FETCH_BYTES).map_err(|error| db_error(state, &error))?,
         );
-        let rows = session
-            .fetch_all_async(&statement, options)
+        // PostgreSQL enforces read-only semantics, including CTEs and functions;
+        // never infer safety from a SQL prefix.
+        let mut transaction = session
+            .begin_async(TxOptions {
+                read_only: Some(true),
+                ..TxOptions::default()
+            })
             .await
             .map_err(|error| db_error(state, &error))?;
-        let rows: Vec<Value> = rows.iter().map(row_to_json).collect();
-        Ok(json_to_host(&serde_json::json!({ "rows": rows })))
+        let fetched = transaction
+            .fetch_all_async(&statement, options)
+            .await
+            .map_err(|error| db_error(state, &error));
+        let rollback = transaction
+            .rollback_async()
+            .await
+            .map_err(|error| db_error(state, &error));
+        fetched.and_then(|rows| {
+            rollback?;
+            let rows: Vec<Value> = rows.iter().map(row_to_json).collect();
+            Ok(json_to_host(&serde_json::json!({ "rows": rows })))
+        })
     } else {
         let options = QueryOptions::new().bind_vec(parameters);
         let affected = session

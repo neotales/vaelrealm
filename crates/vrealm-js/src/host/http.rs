@@ -23,6 +23,16 @@ use crate::host::RealmHostState;
 const NATIVE: &str = "vael:realm/http";
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_RETRIES: u32 = 2;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+}
 
 /// Shared HTTP transport for one engine.
 pub(crate) struct HttpRuntime {
@@ -32,7 +42,7 @@ pub(crate) struct HttpRuntime {
 impl HttpRuntime {
     /// Builds a pooled client with rustls TLS and no redirect surprises.
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
-        let client = Client::builder().pool_max_idle_per_host(8).build()?;
+        let client = client_builder().pool_max_idle_per_host(8).build()?;
         Ok(Self { client })
     }
 }
@@ -61,7 +71,7 @@ struct RequestSpec {
     headers: HeaderMap,
     auth: Auth,
     body: Option<Vec<u8>>,
-    timeout: Option<Duration>,
+    timeout: Duration,
     replayable: bool,
     max_attempts: u32,
     insecure: bool,
@@ -79,10 +89,17 @@ async fn perform(state: &RealmHostState, args: Vec<HostValue>) -> Result<HostVal
         .transpose()
         .map_err(|message| HostError::with_code("HTTP_INVALID", message))?
         .unwrap_or(Value::Null);
+    // Reject load before resolving credentials. In plan, authorize the final
+    // decoded method as well: a handle in `method` must not change its authority.
+    state.authorize_remote(true)?;
     let materialized = state
         .resolve_value(&raw)
         .map_err(|message| HostError::with_code("HTTP_SECRET", message))?;
     let spec = build_spec(&materialized)?;
+    state.authorize_remote(matches!(
+        spec.method,
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ))?;
 
     let started = std::time::Instant::now();
     state.telemetry.record(TelemetryEvent::SpanStart {
@@ -90,7 +107,15 @@ async fn perform(state: &RealmHostState, args: Vec<HostValue>) -> Result<HostVal
         attributes: span_attributes(&spec.method),
     });
 
-    let result = execute(state, &spec).await;
+    // Includes retries, server backoff, headers and body consumption in one budget.
+    let result = tokio::time::timeout(spec.timeout, execute(state, &spec))
+        .await
+        .unwrap_or_else(|_| {
+            Err(HostError::with_code(
+                "HTTP_TIMEOUT",
+                "HTTP request deadline exceeded",
+            ))
+        });
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match &result {
         Ok(value) => {
@@ -183,10 +208,14 @@ fn build_spec(value: &Value) -> Result<RequestSpec, HostError> {
         headers.insert(reqwest::header::IF_NONE_MATCH, header_value);
     }
 
-    let timeout = object
-        .get("timeoutMs")
-        .and_then(Value::as_u64)
-        .map(Duration::from_millis);
+    let timeout = match object.get("timeoutMs") {
+        None => REQUEST_TIMEOUT,
+        Some(value) => {
+            Duration::from_millis(value.as_u64().filter(|ms| *ms > 0).ok_or_else(|| {
+                HostError::with_code("HTTP_INVALID", "timeoutMs must be a positive integer")
+            })?)
+        }
+    };
     let max_retries = object
         .get("maxRetries")
         .and_then(Value::as_u64)
@@ -262,9 +291,7 @@ impl RequestSpec {
             ),
             Auth::Basic { username, password } => builder.basic_auth(username, Some(password)),
         };
-        if let Some(timeout) = self.timeout {
-            builder = builder.timeout(timeout);
-        }
+        builder = builder.timeout(self.timeout);
         if let Some(body) = &self.body {
             builder = builder.body(body.clone());
         }
@@ -274,7 +301,7 @@ impl RequestSpec {
 
 async fn execute(state: &RealmHostState, spec: &RequestSpec) -> Result<Value, HostError> {
     let client = if spec.insecure {
-        Client::builder()
+        client_builder()
             .danger_accept_invalid_certs(true)
             .build()
             .map_err(|error| transport_error(state, &error))?
@@ -340,7 +367,7 @@ async fn execute(state: &RealmHostState, spec: &RequestSpec) -> Result<Value, Ho
     build_result(state, response).await
 }
 
-async fn build_result(state: &RealmHostState, response: Response) -> Result<Value, HostError> {
+async fn build_result(state: &RealmHostState, mut response: Response) -> Result<Value, HostError> {
     let status = response.status();
     let headers = response.headers().clone();
     let etag = headers
@@ -348,10 +375,25 @@ async fn build_result(state: &RealmHostState, response: Response) -> Result<Valu
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let text = response
-        .text()
+    let too_large = || HostError::with_code("HTTP_RESPONSE_LIMIT", "HTTP response exceeds 16 MiB");
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|error| transport_error(state, &error))?;
+        .map_err(|error| transport_error(state, &error))?
+    {
+        if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     let not_modified = status == StatusCode::NOT_MODIFIED;
 
@@ -374,6 +416,9 @@ async fn build_result(state: &RealmHostState, response: Response) -> Result<Valu
 }
 
 fn transport_error(state: &RealmHostState, error: &reqwest::Error) -> HostError {
+    if error.is_timeout() {
+        return HostError::with_code("HTTP_TIMEOUT", "HTTP request deadline exceeded");
+    }
     HostError::with_code("HTTP_TRANSPORT", state.scrub(&error.to_string()))
 }
 
@@ -404,3 +449,36 @@ export const http = {
     del: withMethod("DELETE"),
 };
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Critical budget decoder: defaults are bounded and zero cannot disable a timeout.
+    #[test]
+    fn request_timeout_defaults_and_overrides_are_finite() {
+        assert_eq!(
+            build_spec(&serde_json::json!({"url":"http://localhost"}))
+                .unwrap()
+                .timeout,
+            REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            build_spec(&serde_json::json!({"url":"http://localhost","timeoutMs":7}))
+                .unwrap()
+                .timeout,
+            Duration::from_millis(7)
+        );
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            Value::Null,
+            serde_json::json!("none"),
+        ] {
+            assert!(
+                build_spec(&serde_json::json!({"url":"http://localhost","timeoutMs":invalid}))
+                    .is_err()
+            );
+        }
+    }
+}
