@@ -184,6 +184,104 @@ fn encrypted_state_round_trip_preserve_and_fail_closed() {
 }
 
 #[test]
+fn advisory_lock_survives_expiry_and_releases_on_drop_in_same_process() {
+    let root = TempRoot::new();
+    let first = LocalFsBackend::new(&root.0);
+    let second = LocalFsBackend::new(&root.0);
+    let lease = first
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+    assert!(matches!(
+        second.acquire_lock("proj", "prod", "same", "apply", Duration::ZERO),
+        Err(StateError::LockHeld { .. })
+    ));
+    drop(lease);
+    let next = second
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+    drop(next);
+    let result = std::panic::catch_unwind(|| {
+        let _guard = first
+            .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+            .unwrap();
+        panic!("test unwind");
+    });
+    assert!(result.is_err());
+    second
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+}
+
+#[test]
+fn stale_guard_cannot_release_a_new_same_owner_same_pid_acquisition() {
+    let root = TempRoot::new();
+    let backend = LocalFsBackend::new(&root.0);
+    let old = backend
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+    backend.release_lock("proj", "prod", &old).unwrap();
+    let current = backend
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+    assert_ne!(old.token, current.token);
+    assert!(matches!(
+        backend.release_lock("proj", "prod", &old),
+        Err(StateError::LockNotHeld)
+    ));
+    drop(old);
+    assert!(matches!(
+        backend.acquire_lock("proj", "prod", "same", "apply", Duration::ZERO),
+        Err(StateError::LockHeld { .. })
+    ));
+    drop(current);
+    // A crash/legacy writer may leave malformed diagnostics. They are not authority.
+    let lock_path = root.0.join(".vrealm/locks/proj__prod.lock");
+    std::fs::write(&lock_path, b"{").unwrap();
+    backend
+        .acquire_lock("proj", "prod", "same", "apply", Duration::ZERO)
+        .unwrap();
+}
+
+#[test]
+fn concurrent_atomic_writes_leave_complete_private_files() {
+    let root = TempRoot::new();
+    let backend = LocalFsBackend::new(&root.0);
+    std::thread::scope(|scope| {
+        for worker in 0..8 {
+            let backend = &backend;
+            scope.spawn(move || {
+                for round in 0..20 {
+                    backend
+                        .write_exports(
+                            "proj",
+                            "prod",
+                            &serde_json::json!({
+                                "worker": worker, "round": round, "padding": "x".repeat(4096)
+                            }),
+                        )
+                        .unwrap();
+                }
+            });
+        }
+    });
+    assert!(backend.read_exports("proj", "prod").unwrap().unwrap()["worker"].is_number());
+    let dir = root.0.join("state/proj/prod");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(dir.join("exports.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
 fn lock_contention_release_and_force_unlock() {
     let root = TempRoot::new();
     let backend = LocalFsBackend::new(&root.0);
@@ -220,12 +318,16 @@ fn lock_contention_release_and_force_unlock() {
     let again = backend
         .acquire_lock("proj", "prod", "bob", "apply", Duration::from_secs(60))
         .expect("reacquire");
-    backend.force_unlock("proj", "prod").expect("force");
+    assert!(matches!(
+        backend.force_unlock("proj", "prod"),
+        Err(StateError::LockHeld { .. })
+    ));
+    drop(again);
+    backend.force_unlock("proj", "prod").expect("stale cleanup");
     let after_force = backend
         .acquire_lock("proj", "prod", "carol", "apply", Duration::from_secs(60))
         .expect("after force");
     assert_eq!(after_force.owner, "carol");
-    assert_ne!(again.owner, after_force.owner);
     let _ = lease;
 }
 

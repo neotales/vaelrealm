@@ -13,7 +13,9 @@ mod error;
 mod index;
 pub mod key_provider;
 
-pub use backend::{LocalFsBackend, LockLease, StateBackend, logical_id, scope_hash};
+pub use backend::{
+    LocalFsBackend, LockLease, StateBackend, StateLockGuard, logical_id, scope_hash,
+};
 pub use crypto::{AgeParty, FieldCipher, SECRET_ALG, SECRET_VERSION, ScopeDek};
 pub use error::StateError;
 pub use index::{IndexedResource, ResourceIndex};

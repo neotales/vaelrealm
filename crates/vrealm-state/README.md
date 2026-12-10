@@ -15,7 +15,17 @@ their ciphertext.
 <root>/.vrealm/index.sqlite
 ```
 
-Writes are temp file, `sync_all`, then rename. The SQLite index is derived and can be deleted; `ResourceIndex::rebuild_from_backend` restores it from `state/`.
+Writes use exclusive, OS-random temporary names, `sync_all`, then rename. Unix
+files are created with mode `0600`. The root and its parents must be caller-owned,
+not attacker-writable; this is not a symlink-confinement boundary.
+The SQLite index is derived and can be deleted; `ResourceIndex::rebuild_from_backend` restores it from `state/`.
+
+`acquire_lock` returns an owned `StateLockGuard`; keep it alive for the entire
+operation. Release/drop removes only lease diagnostics with the same random
+acquisition token. The OS advisory lock, not diagnostic expiry, enforces exclusivity,
+including between handles in one process. A persistent `.lock.guard` inode must
+never be unlinked; `force_unlock` removes stale diagnostics only and refuses a live
+OS lock. All writers must use this protocol; do not mix older binaries with it.
 
 ## DEK providers
 

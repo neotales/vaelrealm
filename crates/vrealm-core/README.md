@@ -11,6 +11,9 @@ Planning types and pure functions for Vaelrealm: the resource IR, a deterministi
 - `SecretVaultArena` keeps plaintext in `Zeroizing` strings and round-trips handles as `{"$vaelSecret":"<id>"}`.
 - Handles contain OS-random arena and capability nonces; arena entries own their persistent/ephemeral class.
 - `TelemetrySink` is an in-process hook. It does not pull an OpenTelemetry SDK.
+- `RedactingTelemetrySink` scrubs every textual event field before forwarding.
+  Structured JSON must be scrubbed before serialization with `SecretRedactor::scrub_json`.
+  Registered redactor entries are zeroizing strings, borrowed during scrubbing.
 
 ## Test
 

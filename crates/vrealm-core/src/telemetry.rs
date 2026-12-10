@@ -5,8 +5,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::SecretRedactor;
 use serde::{Deserialize, Serialize};
 
 /// Severity for [`TelemetryEvent::Log`].
@@ -88,6 +90,57 @@ pub enum TelemetryEvent {
 pub trait TelemetrySink: Send + Sync {
     /// Records one event.
     fn record(&self, event: TelemetryEvent);
+}
+
+/// Redacts every textual event field before handing it to another sink.
+///
+/// Structured attribute values must also be scrubbed before JSON serialization.
+pub struct RedactingTelemetrySink {
+    sink: Arc<dyn TelemetrySink>,
+    redactor: Arc<SecretRedactor>,
+}
+
+impl RedactingTelemetrySink {
+    /// Wraps `sink` with the shared, dynamically updated secret registry.
+    pub fn new(sink: Arc<dyn TelemetrySink>, redactor: Arc<SecretRedactor>) -> Self {
+        Self { sink, redactor }
+    }
+}
+
+impl TelemetrySink for RedactingTelemetrySink {
+    fn record(&self, mut event: TelemetryEvent) {
+        let (text, attributes) = match &mut event {
+            TelemetryEvent::SpanStart { name, attributes }
+            | TelemetryEvent::Counter {
+                name, attributes, ..
+            }
+            | TelemetryEvent::Histogram {
+                name, attributes, ..
+            } => (name, attributes),
+            TelemetryEvent::SpanEnd {
+                name,
+                error,
+                attributes,
+                ..
+            } => {
+                if let Some(error) = error {
+                    *error = self.redactor.scrub(error);
+                }
+                (name, attributes)
+            }
+            TelemetryEvent::Log {
+                message,
+                attributes,
+                ..
+            } => (message, attributes),
+        };
+        *text = self.redactor.scrub(text);
+        *attributes = std::mem::take(attributes)
+            .into_iter()
+            .map(|(key, value)| (self.redactor.scrub(&key), self.redactor.scrub(&value)))
+            .collect();
+        self.sink.record(event);
+    }
 }
 
 /// Discards every event.

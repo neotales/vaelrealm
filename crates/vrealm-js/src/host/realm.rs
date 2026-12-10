@@ -121,7 +121,7 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             let name = argument_string(&args, 0, "spanStart(name)")?;
             telemetry_state.telemetry.record(TelemetryEvent::SpanStart {
                 name,
-                attributes: attributes(args.get(1)),
+                attributes: attributes(&telemetry_state, args.get(1)),
             });
             Ok(HostValue::Undefined)
         })
@@ -143,7 +143,7 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
                 duration_ms,
                 ok,
                 error,
-                attributes: attributes(args.get(4)),
+                attributes: attributes(&span_end_state, args.get(4)),
             });
             Ok(HostValue::Undefined)
         })
@@ -157,7 +157,7 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             counter_state.telemetry.record(TelemetryEvent::Counter {
                 name,
                 value,
-                attributes: attributes(args.get(2)),
+                attributes: attributes(&counter_state, args.get(2)),
             });
             Ok(HostValue::Undefined)
         })
@@ -170,7 +170,7 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             histogram_state.telemetry.record(TelemetryEvent::Histogram {
                 name,
                 value,
-                attributes: attributes(args.get(2)),
+                attributes: attributes(&histogram_state, args.get(2)),
             });
             Ok(HostValue::Undefined)
         })
@@ -184,7 +184,7 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             log_state.telemetry.record(TelemetryEvent::Log {
                 level,
                 message: log_state.scrub(message),
-                attributes: attributes(args.get(2)),
+                attributes: attributes(&log_state, args.get(2)),
             });
             Ok(HostValue::Undefined)
         })
@@ -323,16 +323,16 @@ fn parse_level(text: &str) -> LogLevel {
     }
 }
 
-fn attributes(value: Option<&HostValue>) -> BTreeMap<String, String> {
+fn attributes(state: &RealmHostState, value: Option<&HostValue>) -> BTreeMap<String, String> {
     let Some(HostValue::Object(map)) = value else {
         return BTreeMap::new();
     };
     map.iter()
-        .map(|(key, child)| (key.clone(), attribute_text(child)))
+        .map(|(key, child)| (state.scrub(key), attribute_text(state, child)))
         .collect()
 }
 
-fn attribute_text(value: &HostValue) -> String {
+fn attribute_text(state: &RealmHostState, value: &HostValue) -> String {
     match value {
         HostValue::String(text) => text.clone(),
         HostValue::Bool(flag) => flag.to_string(),
@@ -341,7 +341,7 @@ fn attribute_text(value: &HostValue) -> String {
         HostValue::BigInt(number) => number.to_string(),
         HostValue::Null | HostValue::Undefined => String::new(),
         _ => host_to_json(value)
-            .map(|value| value.to_string())
+            .map(|value| state.redactor.scrub_json(&value).to_string())
             .unwrap_or_default(),
     }
 }

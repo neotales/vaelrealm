@@ -87,15 +87,18 @@ async fn perform(state: &RealmHostState, args: Vec<HostValue>) -> Result<HostVal
         .first()
         .map(host_to_json)
         .transpose()
-        .map_err(|message| HostError::with_code("HTTP_INVALID", message))?
+        .map_err(|message| HostError::with_code("HTTP_INVALID", state.scrub(&message)))?
         .unwrap_or(Value::Null);
     // Reject load before resolving credentials. In plan, authorize the final
     // decoded method as well: a handle in `method` must not change its authority.
     state.authorize_remote(true)?;
     let materialized = state
         .resolve_value(&raw)
-        .map_err(|message| HostError::with_code("HTTP_SECRET", message))?;
-    let spec = build_spec(&materialized)?;
+        .map_err(|message| HostError::with_code("HTTP_SECRET", state.scrub(&message)))?;
+    let spec = build_spec(&materialized).map_err(|mut error| {
+        error.message = state.scrub(&error.message);
+        error
+    })?;
     state.authorize_remote(matches!(
         spec.method,
         Method::GET | Method::HEAD | Method::OPTIONS

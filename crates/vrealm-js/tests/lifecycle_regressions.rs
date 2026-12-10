@@ -65,6 +65,122 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn secret_outputs_are_sealed_stable_and_restored_as_opaque_handles() {
+    let mut f = Fixture::new();
+    let source = |revision| {
+        format!(
+            r#"
+        const secret = realm.secret("output-test-secret");
+        realm.resource("secret-output", {{
+            type: "test", inputs: {{ revision: {revision} }},
+            create() {{ return {{ outputs: {{ password: secret }} }}; }},
+            read({{ outputs }}) {{
+                if (!outputs) return {{ exists: false }};
+                if (!outputs.password.$vaelSecret || outputs.password.ct)
+                    throw new Error("prior output was not restored as a handle");
+                return {{ exists: true, outputs: {{ password: secret }} }};
+            }},
+            update({{ outputs }}) {{
+                if (!outputs.password.$vaelSecret) throw new Error("missing handle");
+                return {{ outputs: {{ password: secret }} }};
+            }},
+            delete({{ outputs }}) {{
+                if (!outputs.password.$vaelSecret) throw new Error("missing delete handle");
+            }}
+        }});
+    "#
+        )
+    };
+    f.load(&source(1)).await;
+    f.apply().await;
+    let before = f.record("secret-output").unwrap();
+    assert_eq!(before["outputs"]["password"]["$secret"], "vael:enc:v2");
+    assert_eq!(
+        before["outputs"]["password"]["alg"],
+        vrealm_state::SECRET_ALG
+    );
+    assert!(!before.to_string().contains("output-test-secret"));
+    assert!(!before.to_string().contains("$vaelSecret"));
+    // Reload resets the arena; both a no-op and a real rewrite must retain ciphertext.
+    f.load(&source(1)).await;
+    assert!(
+        f.engine
+            .plan(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap()
+            .is_noop()
+    );
+    f.apply().await;
+    assert_eq!(
+        f.record("secret-output").unwrap()["outputs"],
+        before["outputs"]
+    );
+    f.load(&source(2)).await;
+    f.apply().await;
+    assert_eq!(
+        f.record("secret-output").unwrap()["outputs"],
+        before["outputs"]
+    );
+    f.engine.destroy().await.unwrap();
+}
+
+#[tokio::test]
+async fn ephemeral_secrets_cannot_be_persisted_in_outputs() {
+    let mut f = Fixture::new();
+    f.load(r#"realm.resource("ephemeral-output", {
+        type: "test", inputs: {},
+        create() { return { outputs: { nested: [realm.ephemeralSecret("transient-test-value")] } }; }
+    });"#).await;
+    assert!(
+        f.engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .is_err()
+    );
+    assert!(f.record("ephemeral-output").is_none());
+}
+
+#[tokio::test]
+async fn telemetry_redacts_names_keys_values_structured_json_and_errors() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"
+        const secret = 'telemetry-"test\nsecret';
+        realm.secret(secret);
+        const attrs = { [secret]: secret, nested: { [secret]: [secret] } };
+        try {
+            realm.telemetry.span(secret, attrs, () => { throw new Error(secret); });
+        } catch (_) {}
+        realm.telemetry.counter(secret, 1, attrs);
+        realm.telemetry.histogram(secret, 1.5, attrs);
+        realm.telemetry.log("info", secret, attrs);
+    "#,
+    )
+    .await;
+    let events = f.sink.snapshot();
+    assert_eq!(events.len(), 5);
+    let json = serde_json::to_string(&events).unwrap();
+    assert!(!json.contains("telemetry-"));
+    assert!(json.contains("[REDACTED]"));
+}
+
+#[tokio::test]
+async fn load_errors_redact_registered_secrets() {
+    let mut f = Fixture::new();
+    let entry = f.root.path().join("error.ts");
+    fs::write(
+        &entry,
+        r#"import { realm } from "vael:realm";
+        realm.secret("load-error-test-secret");
+        throw new Error("load-error-test-secret");
+    "#,
+    )
+    .unwrap();
+    let error = f.engine.load(&entry).await.unwrap_err().to_string();
+    assert!(!error.contains("load-error-test-secret"));
+}
+
+#[tokio::test]
 async fn json_conversion_omits_undefined_members_without_dropping_explicit_nulls() {
     let mut f = Fixture::new();
     f.load(r#"realm.resource("thing", { type: "test", inputs: {

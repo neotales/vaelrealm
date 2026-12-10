@@ -180,14 +180,14 @@ impl SecretVaultArena {
 }
 
 fn scrub_value(value: &Value, redactor: &SecretRedactor) -> Value {
-    if SecretRef::is_secret_ref(value) {
+    if SecretRef::is_secret_ref(value) || value.get("$vaelEphemeralSecret").is_some() {
         return serde_json::json!({"$vaelSecret": "[REDACTED]"});
     }
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, child) in map {
-                out.insert(key.clone(), scrub_value(child, redactor));
+                out.insert(redactor.scrub(key), scrub_value(child, redactor));
             }
             Value::Object(out)
         }
@@ -207,7 +207,7 @@ fn scrub_value(value: &Value, redactor: &SecretRedactor) -> Value {
 /// Registration of an empty string is ignored, so a blank secret cannot redact
 /// the entire message. Longer secrets are replaced first.
 pub struct SecretRedactor {
-    secrets: Mutex<Vec<String>>,
+    secrets: Mutex<Vec<Zeroizing<String>>>,
 }
 
 impl fmt::Debug for SecretRedactor {
@@ -243,9 +243,10 @@ impl SecretRedactor {
             return;
         }
         if let Ok(mut secrets) = self.secrets.lock()
-            && !secrets.iter().any(|existing| existing == secret)
+            && !secrets.iter().any(|existing| existing.as_str() == secret)
         {
-            secrets.push(secret.to_owned());
+            secrets.push(Zeroizing::new(secret.to_owned()));
+            secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         }
     }
 
@@ -255,16 +256,19 @@ impl SecretRedactor {
         let Ok(secrets) = self.secrets.lock() else {
             return text.to_owned();
         };
-        let mut ordered = secrets.clone();
-        drop(secrets);
-        ordered.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         let mut output = text.to_owned();
-        for secret in ordered {
-            if output.contains(&secret) {
-                output = output.replace(&secret, "[REDACTED]");
+        for secret in secrets.iter() {
+            if output.contains(secret.as_str()) {
+                output = output.replace(secret.as_str(), "[REDACTED]");
             }
         }
         output
+    }
+
+    /// Scrubs keys and values before serialization, including JSON-escaped secrets.
+    #[must_use]
+    pub fn scrub_json(&self, value: &Value) -> Value {
+        scrub_value(value, self)
     }
 }
 

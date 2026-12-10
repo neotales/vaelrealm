@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value;
 use vaeljs_lite_core::{HostError, HostModule, JsFunctionHandle};
-use vrealm_core::{DriftPolicy, SecretRedactor, SecretRef, SecretVaultArena, TelemetrySink};
+use vrealm_core::{
+    DriftPolicy, RedactingTelemetrySink, SecretRedactor, SecretRef, SecretVaultArena, TelemetrySink,
+};
 use vrealm_state::StateBackend;
 
 pub(crate) use vault::VaultRuntime;
@@ -110,10 +112,12 @@ impl RealmHostState {
     ) -> Result<Self, String> {
         let http = http::HttpRuntime::new()
             .map_err(|error| format!("could not build the HTTP client: {error}"))?;
+        let redactor = Arc::new(SecretRedactor::new());
+        let telemetry = Arc::new(RedactingTelemetrySink::new(telemetry, redactor.clone()));
         Ok(Self {
             arena: Mutex::new(SecretVaultArena::new()),
             phase: Arc::new(RwLock::new(ExecutionPhase::Load)),
-            redactor: Arc::new(SecretRedactor::new()),
+            redactor,
             registry: Mutex::new(BTreeMap::new()),
             ephemerals: Mutex::new(BTreeMap::new()),
             exports: Mutex::new(Value::Null),

@@ -17,9 +17,12 @@ plans and applies them.
 
 Secret inputs registered with the vault/secret helpers stay in Rust. JavaScript sees opaque
 handles (`{"$vaelSecret": "…"}` / `{"$vaelEphemeralSecret": "…"}`), and host
-operations materialize them immediately before a wire send. Ordinary input strings,
-provider outputs and exports are not automatically sealed. Use only trusted,
-single-writer, disposable fixtures without sensitive outputs.
+operations materialize them immediately before a wire send. Secret handles in resource
+inputs and outputs are sealed on disk; unchanged secrets retain their ciphertext.
+Prior outputs return to hooks as fresh opaque handles, not plaintext. Persistent
+outputs reject ephemeral secrets, and exports reject all secret handles. Ordinary
+strings are not automatically classified or sealed. Use only trusted providers
+and caller-owned state directories.
 
 JSON conversion omits undefined object members (including optional HTTP
 options), while preserving explicit nulls and null array slots. This matches
@@ -61,6 +64,8 @@ or child deletion. Persistent parent references resolve to their applied values;
 ephemeral references remain symbolic and bind to the current operation's outputs.
 Legacy persistent references without that identity fail closed before mutation;
 literal-only legacy inputs remain usable.
+Apply/destroy own an OS advisory lock across hooks, persistence, and cleanup;
+expiry is diagnostic only. Dropping the operation releases the lock.
 
 Ephemeral registrations are a separate, operation-scoped registry: open before
 plan/apply/destroy hooks, close in reverse order on success or failure, never

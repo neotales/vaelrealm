@@ -13,8 +13,8 @@ use vrealm_core::{
     diff_resource, needs_remote_read,
 };
 use vrealm_state::{
-    AgeParty, FieldCipher, LocalFsBackend, LockLease, ResourceIndex, ScopeDek, StateBackend,
-    StateError,
+    AgeParty, FieldCipher, LocalFsBackend, ResourceIndex, ScopeDek, StateBackend, StateError,
+    StateLockGuard,
 };
 
 use crate::convert::{host_to_json, json_to_host};
@@ -321,12 +321,12 @@ impl VrealmEngine {
         let options = RuntimeOptions::new()
             .with_tokio_handle(tokio::runtime::Handle::current())
             .with_host_modules(build_host_modules(Arc::clone(&self.host)));
-        let mut runtime =
-            Runtime::with_options(options).map_err(|error| EngineError::Load(error.to_string()))?;
+        let mut runtime = Runtime::with_options(options)
+            .map_err(|error| EngineError::Load(self.host.scrub(&error.to_string())))?;
         runtime
             .load_file_async(entry_path)
             .await
-            .map_err(|error| EngineError::Load(error.to_string()))?;
+            .map_err(|error| EngineError::Load(self.host.scrub(&error.to_string())))?;
 
         self.registry = self.host.snapshot_registry();
         let specs = self.all_specs();
@@ -640,14 +640,14 @@ impl VrealmEngine {
                     &scope.dek,
                 );
                 compared.inputs = cipher.comparison_json(&prior.inputs)?;
+                // Output envelopes bind their paths under /outputs.
+                compared.outputs =
+                    cipher.comparison_json(&json!({"outputs": prior.outputs}))?["outputs"].take();
                 Ok((fqn.clone(), compared))
             })
             .collect::<Result<_, StateError>>()?;
 
-        let mut outputs: BTreeMap<String, Value> = priors
-            .iter()
-            .map(|(fqn, record)| (fqn.clone(), record.outputs.clone()))
-            .collect();
+        let mut outputs = self.open_prior_outputs(priors.values())?;
         outputs.extend(self.ephemeral_outputs.clone());
 
         let mut current_hashes: BTreeMap<String, String> = BTreeMap::new();
@@ -780,6 +780,7 @@ impl VrealmEngine {
         }
 
         let absent = json!({ "$vaelAbsent": true });
+        let scope = self.scope.as_ref().expect("scope loaded");
         let mut steps = Vec::new();
         for fqn in &order {
             let resource = &registry[fqn.as_str()];
@@ -788,16 +789,36 @@ impl VrealmEngine {
                 .cloned()
                 .ok_or(EngineError::NotLoaded)?;
             let prior = priors.get(fqn).cloned();
-            let observation = observations.get(fqn).map(|observation| match observation {
-                Observation::Present(value) => value,
-                Observation::Absent => &absent,
-            });
+            let observation = observations
+                .get(fqn)
+                .map(|observation| -> Result<Value, EngineError> {
+                    match observation {
+                        Observation::Present(value) => {
+                            let storage = host
+                                .storage_inputs(value)
+                                .map_err(EngineError::InvalidArgument)?;
+                            let cipher = FieldCipher::new(
+                                &self.config.project,
+                                &self.config.stage,
+                                fqn,
+                                &scope.kid,
+                                &scope.dek,
+                            );
+                            Ok(
+                                cipher.comparison_json(&json!({"outputs": storage}))?["outputs"]
+                                    .take(),
+                            )
+                        }
+                        Observation::Absent => Ok(absent.clone()),
+                    }
+                })
+                .transpose()?;
             // Preserve original sealed priors for persistence; only the private
             // comparison copy contains keyed tokens. Never diff display redaction.
             let action = diff_resource(
                 Some(&spec),
                 comparison_priors.get(fqn),
-                observation,
+                observation.as_ref(),
                 on_drift,
             );
             // Diff observations against prior outputs independently of desired
@@ -808,7 +829,7 @@ impl VrealmEngine {
                 match diff_resource(
                     Some(&observed_spec),
                     comparison_priors.get(fqn),
-                    observation,
+                    observation.as_ref(),
                     OnDrift::Observe,
                 ) {
                     PlanAction::DriftObserved { drifted_fields } => drifted_fields,
@@ -900,7 +921,7 @@ impl VrealmEngine {
                 validate_prior_identity(&self.host, prior)?;
             }
         }
-        let outputs = self.prior_outputs(steps);
+        let outputs = self.prior_outputs(steps)?;
         for step in steps {
             if let (Some(resource), Some(prior)) = (&step.resource, &step.prior)
                 && (matches!(step.action, PlanAction::Replace { .. })
@@ -922,23 +943,39 @@ impl VrealmEngine {
         Ok(())
     }
 
-    fn prior_outputs(&self, steps: &[PlanStep]) -> BTreeMap<String, Value> {
-        let mut outputs: BTreeMap<String, Value> = steps
-            .iter()
-            .filter_map(|step| {
-                step.prior
-                    .as_ref()
-                    .map(|prior| (step.fqn.clone(), prior.outputs.clone()))
+    fn open_prior_outputs<'a>(
+        &self,
+        priors: impl Iterator<Item = &'a ResourceRecord>,
+    ) -> Result<BTreeMap<String, Value>, EngineError> {
+        let scope = self.scope.as_ref().ok_or(EngineError::NotLoaded)?;
+        priors
+            .map(|prior| {
+                let cipher = FieldCipher::new(
+                    &self.config.project,
+                    &self.config.stage,
+                    &prior.fqn,
+                    &scope.kid,
+                    &scope.dek,
+                );
+                Ok((
+                    prior.fqn.clone(),
+                    open_output_handles(&self.host, &cipher, &prior.outputs, "/outputs")?,
+                ))
             })
-            .collect();
+            .collect()
+    }
+
+    fn prior_outputs(&self, steps: &[PlanStep]) -> Result<BTreeMap<String, Value>, EngineError> {
+        let mut outputs =
+            self.open_prior_outputs(steps.iter().filter_map(|step| step.prior.as_ref()))?;
         outputs.extend(self.ephemeral_outputs.clone());
-        outputs
+        Ok(outputs)
     }
 
     async fn apply_inner(&mut self, steps: &[PlanStep]) -> Result<ApplyReport, EngineError> {
         // Immutable snapshot: earlier parent mutations must never change a
         // child's old deletion context within this run.
-        let prior_outputs_map = self.prior_outputs(steps);
+        let prior_outputs_map = self.prior_outputs(steps)?;
         let mut outputs = prior_outputs_map.clone();
 
         let mut report = ApplyReport::default();
@@ -1114,9 +1151,10 @@ impl VrealmEngine {
                 message: "deletion requires a `delete` hook; state retained".into(),
             })?;
         let inputs = self.deletion_inputs(resource, prior, outputs)?;
+        let prior_outputs = outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null);
         let ctx = json!({
             "fqn": resource.fqn, "type": prior.resource_type, "inputs": inputs,
-            "state": prior.outputs, "outputs": prior.outputs, "etag": prior.etag,
+            "state": prior_outputs, "outputs": prior_outputs, "etag": prior.etag,
         });
         self.call_hook(&resource.fqn, delete, json_to_host(&ctx))
             .await?;
@@ -1242,6 +1280,17 @@ impl VrealmEngine {
             .host
             .storage_inputs(resolved_inputs)
             .map_err(EngineError::InvalidArgument)?;
+        let output_storage = self
+            .host
+            .storage_inputs(&mutated.outputs)
+            .map_err(EngineError::InvalidArgument)?;
+        if contains_marker(&output_storage, &|value| {
+            value.get("$ephemeral").is_some() || value.get("$ephemeralHash").is_some()
+        }) {
+            return Err(EngineError::InvalidArgument(
+                "ephemeral secrets cannot be persisted in resource outputs".into(),
+            ));
+        }
         let scope = self.scope.as_ref().expect("scope loaded");
         let cipher = FieldCipher::new(
             &self.config.project,
@@ -1257,6 +1306,13 @@ impl VrealmEngine {
                 .as_ref()
                 .and_then(|prior| prior.resolved_inputs.as_ref()),
         )?;
+        let prior_outputs = step
+            .prior
+            .as_ref()
+            .map(|prior| json!({"outputs": prior.outputs}));
+        let sealed_outputs = cipher
+            .seal_json(&json!({"outputs": output_storage}), prior_outputs.as_ref())?["outputs"]
+            .take();
 
         let now = now_unix();
         let mut record = ResourceRecord::new(spec, step.input_hash.as_str(), now);
@@ -1267,7 +1323,7 @@ impl VrealmEngine {
         record.schema = RESOURCE_SCHEMA.to_owned();
         record.inputs = sealed;
         record.resolved_inputs = Some(sealed_resolved);
-        record.outputs = mutated.outputs.clone();
+        record.outputs = sealed_outputs;
         record.etag = mutated
             .etag
             .clone()
@@ -1295,10 +1351,7 @@ impl VrealmEngine {
         &mut self,
         priors: BTreeMap<String, ResourceRecord>,
     ) -> Result<DestroyReport, EngineError> {
-        let mut outputs: BTreeMap<String, Value> = priors
-            .iter()
-            .map(|(fqn, record)| (fqn.clone(), record.outputs.clone()))
-            .collect();
+        let mut outputs = self.open_prior_outputs(priors.values())?;
         outputs.extend(self.ephemeral_outputs.clone());
 
         let graph = ResourceGraph::try_from_specs(self.all_specs())?;
@@ -1475,7 +1528,7 @@ impl VrealmEngine {
         Ok(())
     }
 
-    fn acquire_lock(&self, operation: &str) -> Result<LockLease, EngineError> {
+    fn acquire_lock(&self, operation: &str) -> Result<StateLockGuard, EngineError> {
         Ok(self.backend.acquire_lock(
             &self.config.project,
             &self.config.stage,
@@ -1485,7 +1538,7 @@ impl VrealmEngine {
         )?)
     }
 
-    fn release_lock(&self, lease: &LockLease) {
+    fn release_lock(&self, lease: &StateLockGuard) {
         let _ = self
             .backend
             .release_lock(&self.config.project, &self.config.stage, lease);
@@ -1561,6 +1614,41 @@ fn has_pending_ref(value: &Value, outputs: &BTreeMap<String, Value>) -> bool {
         }
         Value::Array(items) => items.iter().any(|value| has_pending_ref(value, outputs)),
         _ => false,
+    }
+}
+
+/// Decrypt output envelopes directly into arena handles, without a plaintext JSON copy.
+fn open_output_handles(
+    host: &RealmHostState,
+    cipher: &FieldCipher<'_>,
+    value: &Value,
+    path: &str,
+) -> Result<Value, EngineError> {
+    if value.get("$secret").is_some() {
+        let plaintext = cipher.open_field(path, value)?;
+        return Ok(json!({"$vaelSecret": host.insert_secret(plaintext.as_str(), false)}));
+    }
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, child)| {
+                let segment = key.replace('~', "~0").replace('/', "~1");
+                Ok((
+                    key.clone(),
+                    open_output_handles(host, cipher, child, &format!("{path}/{segment}"))?,
+                ))
+            })
+            .collect::<Result<serde_json::Map<_, _>, EngineError>>()
+            .map(Value::Object),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                open_output_handles(host, cipher, child, &format!("{path}/{index}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
     }
 }
 

@@ -11,6 +11,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,12 +31,52 @@ pub struct LockLease {
     pub owner: String,
     /// Process that created the lock.
     pub pid: u32,
+    /// Unpredictable identity of this acquisition, independent of owner and PID.
+    #[serde(default)]
+    pub token: String,
     /// Operation in progress, such as `apply` or `destroy`.
     pub operation: String,
     /// RFC3339 timestamp when the lock was created.
     pub acquired_at: String,
-    /// RFC3339 timestamp after which a new acquire may replace the lock.
+    /// Diagnostic expiry only; a live OS lock is never displaced by time.
     pub expires_at: String,
+}
+
+/// Owns the OS lock until release or drop, including unwinding and cancellation.
+///
+/// Dereferences to diagnostic lease metadata. The persistent `.guard` inode is
+/// never unlinked: removing a locked inode would let contenders lock a new one.
+#[derive(Debug)]
+pub struct StateLockGuard {
+    lease: LockLease,
+    file: File,
+    path: PathBuf,
+}
+
+impl Deref for StateLockGuard {
+    type Target = LockLease;
+
+    fn deref(&self) -> &Self::Target {
+        &self.lease
+    }
+}
+
+impl StateLockGuard {
+    fn remove_lease(&self) -> Result<(), StateError> {
+        let existing = read_lock(&self.path)?.ok_or(StateError::LockNotHeld)?;
+        if existing.token != self.lease.token {
+            return Err(StateError::LockNotHeld);
+        }
+        fs::remove_file(&self.path).map_err(io_error)
+    }
+}
+
+impl Drop for StateLockGuard {
+    fn drop(&mut self) {
+        // A previously released guard must not unlink a later acquisition.
+        let _ = self.remove_lease();
+        // Closing File releases the advisory lock on every exit path.
+    }
 }
 
 /// Persistence operations for one state root.
@@ -44,7 +85,7 @@ pub trait StateBackend {
     fn find_scope_by_id(&self, _state_id: &str) -> Result<Option<(String, String)>, StateError> {
         Err(StateError::InvalidScope)
     }
-    /// Creates the scope lock exclusively.
+    /// Acquires an owned scope lock. Hold the returned guard for the operation.
     ///
     /// # Errors
     ///
@@ -57,17 +98,21 @@ pub trait StateBackend {
         owner: &str,
         operation: &str,
         ttl: Duration,
-    ) -> Result<LockLease, StateError>;
+    ) -> Result<StateLockGuard, StateError>;
 
-    /// Deletes a lock previously acquired by the same owner and pid.
+    /// Releases a lock with the matching acquisition token.
     ///
     /// # Errors
     ///
     /// Returns [`StateError::LockNotHeld`] when the lease does not match.
-    fn release_lock(&self, project: &str, stage: &str, lease: &LockLease)
-    -> Result<(), StateError>;
+    fn release_lock(
+        &self,
+        project: &str,
+        stage: &str,
+        lease: &StateLockGuard,
+    ) -> Result<(), StateError>;
 
-    /// Deletes the scope lock regardless of owner.
+    /// Removes stale diagnostics, but never displaces an active OS lock.
     ///
     /// # Errors
     ///
@@ -304,7 +349,7 @@ impl StateBackend for LocalFsBackend {
         owner: &str,
         operation: &str,
         ttl: Duration,
-    ) -> Result<LockLease, StateError> {
+    ) -> Result<StateLockGuard, StateError> {
         validate_scope(project, stage)?;
         if owner.is_empty() || operation.is_empty() {
             return Err(StateError::InvalidScope);
@@ -313,50 +358,37 @@ impl StateBackend for LocalFsBackend {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
         }
-        match create_lock(&path, owner, operation, ttl) {
-            Ok(lease) => Ok(lease),
-            Err(StateError::LockHeld { .. }) => {
-                if let Some(existing) = read_lock(&path)? {
-                    if lock_expired(&existing) {
-                        let _ = fs::remove_file(&path);
-                        return create_lock(&path, owner, operation, ttl);
-                    }
-                    return Err(StateError::LockHeld {
-                        owner: existing.owner,
-                        pid: existing.pid,
-                        operation: existing.operation,
-                    });
-                }
-                Err(StateError::LockHeld {
-                    owner: "unknown".to_owned(),
-                    pid: 0,
-                    operation: "unknown".to_owned(),
-                })
-            }
-            Err(error) => Err(error),
-        }
+        let file = advisory_lock(&path)?;
+        let lease = lease_now(owner, operation, ttl)?;
+        atomic_write(
+            &path,
+            &serde_json::to_vec_pretty(&lease).map_err(|_| StateError::InvalidDocument)?,
+        )?;
+        Ok(StateLockGuard { lease, file, path })
     }
 
     fn release_lock(
         &self,
         project: &str,
         stage: &str,
-        lease: &LockLease,
+        lease: &StateLockGuard,
     ) -> Result<(), StateError> {
         validate_scope(project, stage)?;
         let path = self.lock_path(project, stage)?;
-        let Some(existing) = read_lock(&path)? else {
-            return Err(StateError::LockNotHeld);
-        };
-        if existing.owner != lease.owner || existing.pid != lease.pid {
+        if path != lease.path {
             return Err(StateError::LockNotHeld);
         }
-        fs::remove_file(&path).map_err(io_error)
+        lease.remove_lease()?;
+        lease.file.unlock().map_err(io_error)
     }
 
     fn force_unlock(&self, project: &str, stage: &str) -> Result<(), StateError> {
         validate_scope(project, stage)?;
         let path = self.lock_path(project, stage)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(io_error)?;
+        }
+        let _file = advisory_lock(&path)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -656,28 +688,36 @@ fn validate_fqn(fqn: &str) -> Result<(), StateError> {
     }
 }
 
-fn create_lock(
-    path: &Path,
-    owner: &str,
-    operation: &str,
-    ttl: Duration,
-) -> Result<LockLease, StateError> {
-    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(StateError::LockHeld {
-                owner: String::new(),
-                pid: 0,
-                operation: String::new(),
-            });
+fn advisory_lock(path: &Path) -> Result<File, StateError> {
+    let mut guard_path = path.as_os_str().to_os_string();
+    guard_path.push(".guard");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(Path::new(&guard_path)).map_err(io_error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // Diagnostics may be absent, malformed or briefly being replaced.
+            let existing = read_lock(path).ok().flatten();
+            Err(StateError::LockHeld {
+                owner: existing
+                    .as_ref()
+                    .map_or("unknown", |lease| &lease.owner)
+                    .into(),
+                pid: existing.as_ref().map_or(0, |lease| lease.pid),
+                operation: existing
+                    .as_ref()
+                    .map_or("unknown", |lease| &lease.operation)
+                    .into(),
+            })
         }
-        Err(error) => return Err(io_error(error)),
-    };
-    let lease = lease_now(owner, operation, ttl)?;
-    let bytes = serde_json::to_vec_pretty(&lease).map_err(|_| StateError::InvalidDocument)?;
-    file.write_all(&bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
-    Ok(lease)
+        Err(std::fs::TryLockError::Error(error)) => Err(io_error(error)),
+    }
 }
 
 fn lease_now(owner: &str, operation: &str, ttl: Duration) -> Result<LockLease, StateError> {
@@ -686,6 +726,7 @@ fn lease_now(owner: &str, operation: &str, ttl: Duration) -> Result<LockLease, S
     Ok(LockLease {
         owner: owner.to_owned(),
         pid: std::process::id(),
+        token: random_hex()?,
         operation: operation.to_owned(),
         acquired_at: now.format(&Rfc3339).map_err(|_| StateError::Clock)?,
         expires_at: expires.format(&Rfc3339).map_err(|_| StateError::Clock)?,
@@ -700,13 +741,6 @@ fn read_lock(path: &Path) -> Result<Option<LockLease>, StateError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_error(error)),
     }
-}
-
-fn lock_expired(lease: &LockLease) -> bool {
-    let Ok(expires) = OffsetDateTime::parse(&lease.expires_at, &Rfc3339) else {
-        return false;
-    };
-    OffsetDateTime::now_utc() >= expires
 }
 
 fn read_json_optional(path: &Path) -> Result<Option<Value>, StateError> {
@@ -730,17 +764,21 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
     fs::create_dir_all(parent).map_err(io_error)?;
     let file_name = path.file_name().ok_or(StateError::InvalidScope)?;
     let mut tmp_name = file_name.to_os_string();
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    tmp_name.push(format!(".{}.tmp", random_hex()?));
     let tmp = parent.join(tmp_name);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // Do not clean up a path unless this call created it exclusively.
+    let mut file = options.open(&tmp).map_err(io_error)?;
     let write_result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .map_err(io_error)?;
         file.write_all(bytes).map_err(io_error)?;
         file.sync_all().map_err(io_error)?;
+        drop(file);
         fs::rename(&tmp, path).map_err(io_error)
     })();
     if write_result.is_err() {
@@ -749,4 +787,38 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
         let _ = dir.sync_all();
     }
     write_result
+}
+
+fn random_hex() -> Result<String, StateError> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|_| StateError::Entropy)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    // Critical private filesystem boundary: pre-existing temp symlinks must not be opened.
+    #[test]
+    fn atomic_write_ignores_legacy_temp_symlink_and_creates_private_files() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("state.json");
+        let unrelated = root.path().join("unrelated");
+        fs::write(&unrelated, b"untouched").unwrap();
+        let legacy = root
+            .path()
+            .join(format!("state.json.{}.tmp", std::process::id()));
+        symlink(&unrelated, &legacy).unwrap();
+        for _ in 0..3 {
+            atomic_write(&target, b"private state").unwrap();
+            assert_eq!(fs::read(&unrelated).unwrap(), b"untouched");
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(legacy.symlink_metadata().unwrap().file_type().is_symlink());
+    }
 }

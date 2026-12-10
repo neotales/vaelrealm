@@ -17,7 +17,8 @@ pub use dag::{ResourceGraph, compute_input_hash, diff_resource};
 pub use error::CoreError;
 pub use secrets::{SecretRedactor, SecretRef, SecretVaultArena};
 pub use telemetry::{
-    InMemoryTelemetrySink, LogLevel, NoopTelemetrySink, TelemetryEvent, TelemetrySink,
+    InMemoryTelemetrySink, LogLevel, NoopTelemetrySink, RedactingTelemetrySink, TelemetryEvent,
+    TelemetrySink,
 };
 pub use types::{
     DriftPolicy, ExecutionMode, OnDrift, PlanAction, RESOURCE_SCHEMA, ResourceRecord, ResourceSpec,
