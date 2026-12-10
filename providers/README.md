@@ -6,7 +6,7 @@ Remote distribution, transitive integrity and offline consumption are unverified
 the CLI does not configure remote fetching. A moving `dev` branch is not a pin.
 
 See the [top providers catalog](../docs/top-providers.md) for priorities, planned
-integrations, authentication and test strategies. All 38 implemented modules
+integrations, authentication and test strategies. All 39 implemented modules
 (including the SQL Server and runner providers):
 
 | Provider                             | Resource surface                                                                                                                              |
@@ -36,7 +36,7 @@ integrations, authentication and test strategies. All 38 implemented modules
 | [postgres](postgres/README.md)       | role, database, schema                                                                                                                        |
 | [proxmox](proxmox/README.md)         | qemuVm, lxcContainer, pool                                                                                                                    |
 | [rabbitmq](rabbitmq/README.md)       | vhost, queue, exchange, user                                                                                                                  |
-| [rivet](rivet/README.md)             | namespace, pool, actor (Engine 2.3.31)                                                                                                         |
+| [rivet](rivet/README.md)             | namespace, pool, actor (Engine 2.3.31)                                                                                                        |
 | [runner](runner/README.md)           | localExec, sshExec (`runnerProvider`)                                                                                                         |
 | [sentry](sentry/README.md)           | project, team                                                                                                                                 |
 | [supabase](supabase/README.md)       | project, secret, edgeFunction (`function` alias)                                                                                              |
@@ -48,6 +48,7 @@ integrations, authentication and test strategies. All 38 implemented modules
 | [vaelguard](vaelguard/README.md)     | vault, policy                                                                                                                                 |
 | [vaelhoard](vaelhoard/README.md)     | registry, retentionPolicy                                                                                                                     |
 | [vaelspire](vaelspire/README.md)     | oidcClient, role                                                                                                                              |
+| [vaelway](vaelway/README.md)         | service, route, tcpService                                                                                                                    |
 | [zitadel](zitadel/README.md)         | organization, project, application                                                                                                            |
 
 ## Qualification and limits
@@ -68,7 +69,7 @@ permanently retired and fail closed rather than attempting recreation.
 ClickHouse SELECT reads now use GET; AWS SQS/SNS/IAM Query reads also use GET.
 AWS JSON-RPC reads use explicit `awsReadOnly` opt-in plus a host-validated read-only
 `X-Amz-Target`; generic or mutating POST remains blocked during plan. The AWS
-provider is loopback-Floci-only, with [12 live-tested services](../docs/floci-coverage.md).
+provider is loopback-Floci-only, with [28 live-tested resources](../docs/floci-coverage.md).
 Kubernetes Secret inputs are sealed and outputs allow only metadata/key names;
 other metadata is not automatically secret-safe. RabbitMQ read projections may
 drift perpetually. Read each module's limits before using it with sensitive data.

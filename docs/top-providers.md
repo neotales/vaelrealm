@@ -12,27 +12,27 @@ roadmap order: P0 foundational/current milestone, P1 next useful integrations, P
 broader or specialized coverage. See the [provider index](../providers/README.md)
 for imports, resources, and qualification limits.
 
-All 38 in-repo providers are listed below. Roadmap-only targets are explicitly
+All 39 in-repo providers are listed below. Roadmap-only targets are explicitly
 marked Planned; loopback contracts do not promote experimental providers to M1.
 
 ## Cloud & Virtualization
 
-| Provider     | Transport                               | Auth                                                                     | Local Emulator / Test Strategy                                            | Priority Tier | Current Status                                            |
-|--------------|-----------------------------------------|--------------------------------------------------------------------------|---------------------------------------------------------------------------|---------------|-----------------------------------------------------------|
-| `aws`        | `vael:realm/http`                       | Synthetic SigV4 routing only; loopback Floci, no real AWS authentication | [12 services / 13 resources live-tested](floci-coverage.md)               | P0            | Narrow Floci-Qualified Surface                            |
-| `azure`      | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | Blob container loopback contract; Floci-AZ/live service unqualified       | P1            | Experimental In-Repo                                      |
-| `gcp`        | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | Storage bucket loopback contract; Floci-GCP/live service unqualified      | P1            | Experimental In-Repo                                      |
-| `cloudflare` | `vael:realm/http`                       | Bearer                                                                   | DNS/KV/R2 milestone mocks; Worker script/D1 loopback contracts            | P0            | Verified M1 for DNS/KV/R2; Worker/D1 experimental         |
-| `proxmox`    | `vael:realm/http`                       | PVEAPIToken                                                              | Loopback protocol/lifecycle mocks                                         | P0            | Verified M1                                               |
-| `floci`      | `vael:realm/docker` + `vael:realm/http` | Docker daemon access; local emulator                                     | Real Docker-backed AWS emulator lifecycle; Azure/GCP variants unqualified | P0            | Verified M1 for AWS emulator; other variants experimental |
+| Provider     | Transport                               | Auth                                                                     | Local Emulator / Test Strategy                                                                | Priority Tier | Current Status                                            |
+|--------------|-----------------------------------------|--------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|---------------|-----------------------------------------------------------|
+| `aws`        | `vael:realm/http`                       | Synthetic SigV4 routing only; loopback Floci, no real AWS authentication | [28 resources live-tested](floci-coverage.md)                                                 | P0            | Narrow Floci-Qualified Surface                            |
+| `azure`      | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | [17 resources live-tested on Floci-AZ 0.18.0](floci-coverage.md); no live Azure qualification | P1            | Narrow Floci-Qualified Surface                            |
+| `gcp`        | `vael:realm/http`                       | OAuth2 bearer; optional for loopback                                     | [16 of 19 resources live-tested on Floci-GCP](floci-coverage.md); no live GCP qualification   | P1            | Narrow Floci-Qualified Surface                            |
+| `cloudflare` | `vael:realm/http`                       | Bearer                                                                   | DNS/KV/R2 milestone mocks; Worker script/D1 loopback contracts                                | P0            | Verified M1 for DNS/KV/R2; Worker/D1 experimental         |
+| `proxmox`    | `vael:realm/http`                       | PVEAPIToken                                                              | Loopback protocol/lifecycle mocks                                                             | P0            | Verified M1                                               |
+| `floci`      | `vael:realm/docker` + `vael:realm/http` | Docker daemon access; local emulator                                     | Real Docker-backed AWS emulator lifecycle; Azure/GCP variants unqualified                     | P0            | Verified M1 for AWS emulator; other variants experimental |
 
 ## Containers & K8s
 
-| Provider | Transport           | Auth                 | Local Emulator / Test Strategy                                           | Priority Tier | Current Status       |
-|----------|---------------------|----------------------|--------------------------------------------------------------------------|---------------|----------------------|
-| `docker` | `vael:realm/docker` | Docker daemon access | Real Docker daemon lifecycle                                             | P0            | Verified M1          |
-| `k8s`    | `vael:realm/http`   | Bearer               | Namespace/Secret loopback contracts; local cluster qualification pending | P1            | Experimental In-Repo |
-| `rivet` | `vael:realm/http` | Bearer (`SecretRef`); admin for namespaces | Engine 2.3.31 namespace/pool/actor stateful loopback lifecycle contracts; no live qualification | P1 | Experimental In-Repo |
+| Provider | Transport           | Auth                                       | Local Emulator / Test Strategy                                                                  | Priority Tier | Current Status       |
+|----------|---------------------|--------------------------------------------|-------------------------------------------------------------------------------------------------|---------------|----------------------|
+| `docker` | `vael:realm/docker` | Docker daemon access                       | Real Docker daemon lifecycle                                                                    | P0            | Verified M1          |
+| `k8s`    | `vael:realm/http`   | Bearer                                     | Namespace/Secret loopback contracts; local cluster qualification pending                        | P1            | Experimental In-Repo |
+| `rivet`  | `vael:realm/http`   | Bearer (`SecretRef`); admin for namespaces | Engine 2.3.31 namespace/pool/actor stateful loopback lifecycle contracts; no live qualification | P1            | Experimental In-Repo |
 
 ## Databases & Messaging
 
@@ -93,12 +93,13 @@ marked Planned; loopback contracts do not promote experimental providers to M1.
 
 ## Neotales Suite
 
-| Provider                                | Transport         | Auth   | Local Emulator / Test Strategy                         | Priority Tier | Current Status       |
-|-----------------------------------------|-------------------|--------|--------------------------------------------------------|---------------|----------------------|
-| `vaelspire` (oidcClient, role)          | `vael:realm/http` | Bearer | OIDC client loopback contract; suite API unverified    | P0            | Experimental In-Repo |
-| `vaelguard` (vault, policy)             | `vael:realm/http` | Bearer | Vault metadata loopback contract; suite API unverified | P0            | Experimental In-Repo |
-| `vaelflow` (pipeline, runnerGroup)      | `vael:realm/http` | Bearer | Pipeline loopback contract; suite API unverified       | P1            | Experimental In-Repo |
-| `vaelhoard` (registry, retentionPolicy) | `vael:realm/http` | Bearer | Registry loopback contract; suite API unverified       | P1            | Experimental In-Repo |
+| Provider                                | Transport         | Auth                 | Local Emulator / Test Strategy                                                                    | Priority Tier | Current Status       |
+|-----------------------------------------|-------------------|----------------------|---------------------------------------------------------------------------------------------------|---------------|----------------------|
+| `vaelspire` (oidcClient, role)          | `vael:realm/http` | Bearer               | OIDC client loopback contract; suite API unverified                                               | P0            | Experimental In-Repo |
+| `vaelguard` (vault, policy)             | `vael:realm/http` | Bearer               | Vault metadata loopback contract; suite API unverified                                            | P0            | Experimental In-Repo |
+| `vaelflow` (pipeline, runnerGroup)      | `vael:realm/http` | Bearer               | Pipeline loopback contract; suite API unverified                                                  | P1            | Experimental In-Repo |
+| `vaelhoard` (registry, retentionPolicy) | `vael:realm/http` | Bearer               | Registry loopback contract; suite API unverified                                                  | P1            | Experimental In-Repo |
+| `vaelway` (service, route, tcpService)  | `vael:realm/http` | Bearer (`SecretRef`) | Stateful loopback lifecycle/ETag contracts; 0.0.0-alpha.0 Admin API, no live-server qualification | P1            | Experimental In-Repo |
 
 ## Cross-cutting test and status notes
 
