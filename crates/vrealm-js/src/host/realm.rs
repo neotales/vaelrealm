@@ -60,10 +60,24 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             Ok(HostValue::Undefined)
         })
         .with_sync_fn("readExports", move |_ctx, args| {
-            let scope = argument_string(&args, 0, "fromState(project@stage)")?;
-            let (project, stage) = scope.split_once('@').ok_or_else(|| {
-                HostError::with_code("STATE_SCOPE", "fromState requires <project>@<stage>")
-            })?;
+            let scope = argument_string(&args, 0, "fromState(project@stage or id:stateId)")?;
+            let located;
+            let (project, stage) = if let Some(id) = scope.strip_prefix("id:") {
+                located = from_state.backend.find_scope_by_id(id).map_err(|error| {
+                    HostError::with_code("STATE_SCOPE", from_state.scrub(&error.to_string()))
+                })?;
+                match located.as_ref() {
+                    Some((project, stage)) => (project.as_str(), stage.as_str()),
+                    None => return Ok(HostValue::Null),
+                }
+            } else {
+                scope.split_once('@').ok_or_else(|| {
+                    HostError::with_code(
+                        "STATE_SCOPE",
+                        "fromState requires <project>@<stage> or id:<stateId>",
+                    )
+                })?
+            };
             if [project, stage].iter().any(|part| {
                 part.is_empty()
                     || !part

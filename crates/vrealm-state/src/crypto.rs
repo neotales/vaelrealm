@@ -54,8 +54,10 @@ impl ScopeDek {
 
     /// Wraps an existing 32-byte key.
     #[must_use]
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(Zeroizing::new(bytes))
+    pub fn from_bytes(mut bytes: [u8; 32]) -> Self {
+        let dek = Self(Zeroizing::new(bytes));
+        bytes.zeroize();
+        dek
     }
 
     /// Borrows the raw key. Callers must not log it.
@@ -99,10 +101,10 @@ impl ScopeDek {
             plain.zeroize();
             return Err(StateError::InvalidDek);
         }
-        let mut dek = [0u8; 32];
+        let mut dek = Zeroizing::new([0u8; 32]);
         dek.copy_from_slice(&plain);
         plain.zeroize();
-        Ok(Self(Zeroizing::new(dek)))
+        Ok(Self(dek))
     }
 }
 

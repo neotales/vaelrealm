@@ -3,7 +3,7 @@
 //! Layout, relative to the backend root:
 //!
 //! ```text
-//! state/<project>/<stage>/{scope.meta.json,scope.key.age,exports.json,resources/<scope_hash>__<fqn_hash>__<hint>.json}
+//! state/<project>/<stage>/{scope.meta.json,scope.keys.json,scope.key.age,exports.json,resources/<scope_hash>__<fqn_hash>__<hint>.json}
 //! .vrealm/locks/<project>__<stage>.lock
 //! ```
 //!
@@ -19,8 +19,8 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::StateError;
 use crate::error::io_error;
+use crate::{ScopeKeyring, StateError};
 
 /// A lease recorded in `.vrealm/locks`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +40,10 @@ pub struct LockLease {
 
 /// Persistence operations for one state root.
 pub trait StateBackend {
+    /// Locates a scope by immutable ID. Backends without discovery fail explicitly.
+    fn find_scope_by_id(&self, _state_id: &str) -> Result<Option<(String, String)>, StateError> {
+        Err(StateError::InvalidScope)
+    }
     /// Creates the scope lock exclusively.
     ///
     /// # Errors
@@ -188,9 +192,105 @@ impl LocalFsBackend {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Reads the JSON envelope keyring without legacy fallback.
+    pub fn read_scope_keyring(
+        &self,
+        project: &str,
+        stage: &str,
+    ) -> Result<Option<ScopeKeyring>, StateError> {
+        read_json_optional(&self.scope_file(project, stage, "scope.keys.json")?)?
+            .map(|value| {
+                let ring: ScopeKeyring =
+                    serde_json::from_value(value).map_err(|_| StateError::InvalidDocument)?;
+                ring.validate()?;
+                Ok(ring)
+            })
+            .transpose()
+    }
+
+    /// Atomically replaces the keyring. The first age entry is mirrored into
+    /// `scope.key.age` for old readers; the JSON file is authoritative.
+    /// Caller must hold the scope lock for read/modify/write operations.
+    pub fn write_scope_keyring(
+        &self,
+        project: &str,
+        stage: &str,
+        ring: &ScopeKeyring,
+    ) -> Result<(), StateError> {
+        use base64::Engine as _;
+        ring.validate()?;
+        let value = serde_json::to_value(ring).map_err(|_| StateError::InvalidDocument)?;
+        if let Some(age) = ring
+            .entries
+            .iter()
+            .find(|e| e.provider == crate::KeyProviderKind::Age)
+        {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&age.wrapped)
+                .map_err(|_| StateError::InvalidDocument)?;
+            self.write_scope_key(project, stage, &bytes)?;
+        }
+        atomic_write(
+            &self.scope_file(project, stage, "scope.keys.json")?,
+            &to_pretty(&value)?,
+        )
+    }
+
+    /// Locates one immutable ID. Duplicate IDs fail closed rather than choosing
+    /// a directory enumeration winner. Symlinked scope directories are ignored.
+    pub fn find_scope_by_id(&self, state_id: &str) -> Result<Option<(String, String)>, StateError> {
+        validate_state_id(state_id)?;
+        let projects = match fs::read_dir(self.root.join("state")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(e)),
+        };
+        let mut found = None;
+        for project in projects {
+            let project = project.map_err(io_error)?;
+            if !project.file_type().map_err(io_error)?.is_dir() {
+                continue;
+            }
+            let Some(project_name) = project.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            for stage in fs::read_dir(project.path()).map_err(io_error)? {
+                let stage = stage.map_err(io_error)?;
+                if !stage.file_type().map_err(io_error)?.is_dir() {
+                    continue;
+                }
+                let Some(stage_name) = stage.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if validate_scope(&project_name, &stage_name).is_err() {
+                    continue;
+                }
+                if self
+                    .read_scope_meta(&project_name, &stage_name)?
+                    .as_ref()
+                    .and_then(|m| m["stateId"].as_str())
+                    == Some(state_id)
+                {
+                    if found.is_some() {
+                        return Err(StateError::KeyProvider("duplicate immutable stateId"));
+                    }
+                    found = Some((project_name.clone(), stage_name));
+                }
+            }
+        }
+        Ok(found)
+    }
 }
 
 impl StateBackend for LocalFsBackend {
+    fn find_scope_by_id(&self, state_id: &str) -> Result<Option<(String, String)>, StateError> {
+        LocalFsBackend::find_scope_by_id(self, state_id)
+    }
     fn acquire_lock(
         &self,
         project: &str,
@@ -259,10 +359,21 @@ impl StateBackend for LocalFsBackend {
     }
 
     fn read_scope_meta(&self, project: &str, stage: &str) -> Result<Option<Value>, StateError> {
-        read_json_optional(&self.scope_file(project, stage, "scope.meta.json")?)
+        let meta = read_json_optional(&self.scope_file(project, stage, "scope.meta.json")?)?;
+        if let Some(meta) = &meta {
+            validate_scope_meta(meta)?;
+        }
+        Ok(meta)
     }
 
     fn write_scope_meta(&self, project: &str, stage: &str, meta: &Value) -> Result<(), StateError> {
+        validate_scope_meta(meta)?;
+        if let Some(existing) = self.read_scope_meta(project, stage)?
+            && let Some(id) = existing.get("stateId")
+            && meta.get("stateId") != Some(id)
+        {
+            return Err(StateError::KeyProvider("stateId is immutable"));
+        }
         atomic_write(
             &self.scope_file(project, stage, "scope.meta.json")?,
             &to_pretty(meta)?,
@@ -372,13 +483,38 @@ impl StateBackend for LocalFsBackend {
     }
 
     fn read_exports(&self, project: &str, stage: &str) -> Result<Option<Value>, StateError> {
-        read_json_optional(&self.scope_file(project, stage, "exports.json")?)
+        let mut body = read_json_optional(&self.scope_file(project, stage, "exports.json")?)?;
+        if let Some(map) = body.as_mut().and_then(Value::as_object_mut)
+            && let Some(id) = self
+                .read_scope_meta(project, stage)?
+                .as_ref()
+                .and_then(|m| m.get("stateId"))
+            && let Some(stored) = map.get("$stateId")
+        {
+            if stored != id {
+                return Err(StateError::InvalidDocument);
+            }
+            map.remove("$stateId");
+        }
+        Ok(body)
     }
 
     fn write_exports(&self, project: &str, stage: &str, body: &Value) -> Result<(), StateError> {
+        let mut body = body.clone();
+        if let Some(id) = self
+            .read_scope_meta(project, stage)?
+            .as_ref()
+            .and_then(|m| m.get("stateId"))
+        {
+            let map = body.as_object_mut().ok_or(StateError::InvalidDocument)?;
+            if map.contains_key("$stateId") {
+                return Err(StateError::InvalidDocument);
+            }
+            map.insert("$stateId".into(), id.clone());
+        }
         atomic_write(
             &self.scope_file(project, stage, "exports.json")?,
-            &to_pretty(body)?,
+            &to_pretty(&body)?,
         )
     }
 
@@ -393,6 +529,24 @@ impl StateBackend for LocalFsBackend {
             .map(|relative| relative.to_string_lossy().replace('\\', "/"))
             .map_err(|_| StateError::InvalidScope)
     }
+}
+
+fn validate_state_id(id: &str) -> Result<(), StateError> {
+    let parsed = uuid::Uuid::parse_str(id).map_err(|_| StateError::InvalidDocument)?;
+    if parsed.get_version_num() != 7 || parsed.to_string() != id {
+        return Err(StateError::InvalidDocument);
+    }
+    Ok(())
+}
+
+fn validate_scope_meta(meta: &Value) -> Result<(), StateError> {
+    if !meta.is_object() {
+        return Err(StateError::InvalidDocument);
+    }
+    if let Some(id) = meta.get("stateId") {
+        validate_state_id(id.as_str().ok_or(StateError::InvalidDocument)?)?;
+    }
+    Ok(())
 }
 
 impl LocalFsBackend {

@@ -3,6 +3,13 @@
 /// A failure from cryptography, locking, or the state backend.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StateError {
+    /// A provider configuration, transport, or authentication failure.
+    #[error("scope key provider: {0}")]
+    KeyProvider(&'static str),
+
+    /// No configured entry could be unlocked; contains only public provider help.
+    #[error("{0}")]
+    NoKeyProvider(String),
     /// No supplied age identity could unwrap `scope.key.age`.
     #[error("age identity rejected the scope key")]
     AgeRejected,

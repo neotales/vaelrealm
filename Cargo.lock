@@ -30,6 +30,18 @@ dependencies = [
 
 [[package]]
 name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher 0.4.4",
+ "cpufeatures 0.2.17",
+ "zeroize",
+]
+
+[[package]]
+name = "aes"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
@@ -42,16 +54,31 @@ dependencies = [
 
 [[package]]
 name = "aes-gcm"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
+dependencies = [
+ "aead 0.5.2",
+ "aes 0.8.4",
+ "cipher 0.4.4",
+ "ctr 0.9.2",
+ "ghash 0.5.1",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "aes-gcm"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
 dependencies = [
  "aead 0.6.1",
- "aes",
+ "aes 0.9.4",
  "cipher 0.5.2",
- "ctr",
+ "ctr 0.10.1",
  "ctutils",
- "ghash",
+ "ghash 0.6.0",
  "zeroize",
 ]
 
@@ -165,14 +192,27 @@ dependencies = [
 
 [[package]]
 name = "argon2"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+dependencies = [
+ "base64ct",
+ "blake2 0.10.6",
+ "cpufeatures 0.2.17",
+ "password-hash 0.5.0",
+ "zeroize",
+]
+
+[[package]]
+name = "argon2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
 dependencies = [
  "base64ct",
- "blake2",
+ "blake2 0.11.0",
  "cpufeatures 0.3.1",
- "password-hash",
+ "password-hash 0.6.1",
  "zeroize",
 ]
 
@@ -383,6 +423,15 @@ dependencies = [
  "radium",
  "tap",
  "wyz",
+]
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -830,6 +879,15 @@ checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "ctr"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+dependencies = [
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1427,11 +1485,22 @@ dependencies = [
 
 [[package]]
 name = "ghash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
+dependencies = [
+ "opaque-debug",
+ "polyval 0.6.2",
+ "zeroize",
+]
+
+[[package]]
+name = "ghash"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
- "polyval",
+ "polyval 0.7.3",
  "zeroize",
 ]
 
@@ -2128,11 +2197,11 @@ version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db135cfd3973f65395e21fd7d758c53dcebb06787ffc7a01a0c3b9160543a421"
 dependencies = [
- "aes",
+ "aes 0.9.4",
  "base64 0.23.1",
  "cbc",
  "chacha20poly1305 0.11.0",
- "ctr",
+ "ctr 0.10.1",
  "des",
  "ed25519-dalek",
  "getrandom 0.4.4",
@@ -2265,8 +2334,8 @@ version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd32843b198f51c32be94456593b33339b2468a27803357788c2a39d4cba4c3b"
 dependencies = [
- "aes",
- "argon2",
+ "aes 0.9.4",
+ "argon2 0.6.0",
  "base64 0.23.1",
  "cbc",
  "chacha20 0.10.2",
@@ -2319,11 +2388,11 @@ version = "0.0.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8440d0dc37c3ad30c7dff0559d1f4325efc119dbdc5fe0d4a86171994f4a10"
 dependencies = [
- "aes",
- "aes-gcm",
+ "aes 0.9.4",
+ "aes-gcm 0.11.1",
  "chacha20 0.10.2",
  "crypto-bigint",
- "ctr",
+ "ctr 0.10.1",
  "des",
  "ed25519-dalek",
  "flate2",
@@ -2377,8 +2446,8 @@ version = "0.0.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77a1276a3c4f6a953d376498cfb883f786fa6fa1f3f414852483902c37d2ead7"
 dependencies = [
- "aes",
- "aes-gcm",
+ "aes 0.9.4",
+ "aes-gcm 0.11.1",
  "base64 0.23.1",
  "fs2",
  "getrandom 0.4.4",
@@ -2406,10 +2475,10 @@ version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a74d842c34e1eb7f2df6a52198523cd51d2167d10e16c999c4baceb5360981e7"
 dependencies = [
- "aes",
+ "aes 0.9.4",
  "base64 0.23.1",
  "blowfish",
- "ctr",
+ "ctr 0.10.1",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "ml-dsa",
@@ -2629,6 +2698,17 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "password-hash"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
+dependencies = [
+ "base64ct",
+ "rand_core 0.6.4",
+ "subtle",
 ]
 
 [[package]]
@@ -2853,6 +2933,19 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
+]
+
+[[package]]
+name = "polyval"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash 0.5.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -4804,10 +4897,10 @@ version = "0.0.0-alpha.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2200d7e15bad4aa088e8aee88b28839fd894f740db6c85fcbaa93b33f54eaeef"
 dependencies = [
- "aes",
- "aes-gcm",
+ "aes 0.9.4",
+ "aes-gcm 0.11.1",
  "bcrypt",
- "blake2",
+ "blake2 0.11.0",
  "blake3",
  "cbc",
  "dom_query",
@@ -4855,9 +4948,11 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
  "vrealm-core",
  "vrealm-js",
  "vrealm-state",
+ "zeroize",
 ]
 
 [[package]]
@@ -4897,19 +4992,31 @@ dependencies = [
 name = "vrealm-state"
 version = "0.0.0-alpha.0"
 dependencies = [
+ "aes 0.8.4",
+ "aes-gcm 0.10.3",
+ "argon2 0.5.3",
  "base64 0.22.1",
  "blake3",
+ "bytes",
  "chacha20poly1305 0.10.1",
  "getrandom 0.2.17",
+ "ghash 0.5.1",
  "hkdf 0.12.4",
+ "hmac 0.12.1",
  "neotales-age",
+ "polyval 0.6.2",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
  "thiserror",
  "time",
+ "tokio",
+ "url",
+ "uuid",
  "zeroize",
 ]
 

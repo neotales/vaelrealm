@@ -13,6 +13,7 @@ declare module "vael:realm" {
     secret(value: string): SecretRef; ephemeralSecret(value: string): EphemeralSecretRef;
     ref(fqn: string, ...path: string[]): ValueRef; export(values: Record<string, unknown>): void;
     /** Reads exports for project@stage; null if absent. Malformed scopes throw. */
+    /** Read user exports by "project@stage" or immutable "id:<stateId>" (UUIDv7). */
     fromState(scope: string): Record<string, unknown> | null;
     telemetry: { span<T>(name: string, attrs: Record<string, string>, fn: () => T): T; counter(name: string, value: number, attrs?: Record<string, string>): void; histogram(name: string, value: number, attrs?: Record<string, string>): void; log(level: "debug" | "info" | "warn" | "error", message: string, attrs?: Record<string, string>): void };
   };

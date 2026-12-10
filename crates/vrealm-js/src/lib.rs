@@ -20,7 +20,7 @@ mod host;
 
 pub use engine::{
     AppliedChange, ApplyReport, DestroyReport, EngineConfig, ExecutionPlan, LoadedTopology,
-    PlannedAction, VrealmEngine,
+    PlannedAction, UnlockedEngineConfig, VrealmEngine,
 };
 pub use error::{DriftBlock, DriftEntry, EngineError};
 pub use vrealm_core::{DriftPolicy, ExecutionMode, OnDrift, PlanAction, TelemetryEvent};

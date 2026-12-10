@@ -1,34 +1,58 @@
 # vrealm CLI
 
-`vrealm` drives the two-phase Vaelrealm engine from a shell. It owns the age
-identity and the on-disk scope bootstrap; every planning and mutation decision
+`vrealm` drives the two-phase Vaelrealm engine from a shell. It owns scope-key
+provider resolution and the on-disk scope bootstrap; every planning and mutation decision
 comes from `vrealm-js`.
 
 ## Commands
 
 ```text
-vrealm init        [--project <name>] [--stage <stage>] [--dir <path>]
+vrealm init        [--project <name>] [--stage <stage>] [--dir <path>] [--key-provider <age|password|gcm|aws-kms|azure-kv|gcp-kms>]
+vrealm key         <list|add <provider>> [--project <p>] [--stage <s>]
 vrealm plan        [file] [--project <p>] [--stage <s>] [--mode reconcile|strict|observe] [--on-drift autofix|error|observe] [--json]
 vrealm apply       [file] [--project <p>] [--stage <s>] [--mode reconcile|strict] [--on-drift autofix|error|observe] [--json]
 vrealm drift       [file] [--project <p>] [--stage <s>] [--exit-code] [--json]
 vrealm destroy     [file] [--project <p>] [--stage <s>] [--json]
-vrealm state       <list|show <fqn>|forget <fqn>|rebuild-index|exports> [--project <p>] [--stage <s>] [--json]
+vrealm state       <info|list|show <fqn>|forget <fqn>|rebuild-index|exports> [--project <p>] [--stage <s>] [--json]
 vrealm force-unlock [--project <p>] [--stage <s>]
 ```
 
 `file` defaults to `vrealm.ts` in the working directory. `--project` and
 `--stage` default to `default`.
 
-## Identity
+## Scope keys and identity
 
-The scope key is wrapped to one age identity. Resolution order:
+Init creates a UUIDv7 `stateId` once and prints it together with the selected
+provider. Re-init authenticates the existing key, preserves the ID/DEK, and
+never replaces a lost key with a new one. `state info` prints scope metadata.
+Exports store reserved `$stateId` metadata on disk, but `state exports` and
+`realm.fromState("project@stage")` / `realm.fromState("id:<stateId>")` return
+only user exports.
+
+`scope.keys.json` can contain multiple envelopes for the **same** scope DEK.
+`vrealm key list` shows their kinds/IDs without unlocking. `vrealm key add password`
+(or another provider) unlocks with any currently available entry, then adds a
+wrapped copy using the target provider's environment variables. No resource
+files are changed. For example: initialize with age, supply `VREALM_KEY_PASSWORD`,
+run `key add password`, then CI can plan/apply with just that password and no
+age identity. Do not put passwords, symmetric keys, or tokens on command lines.
+
+`VREALM_KEY_PROVIDER` selects explicitly. Otherwise matching entries are tried
+in deterministic order: password, gcm, aws-kms, azure-kv, gcp-kms, age.
+New scopes default to age if no provider variables are present.
+See [state provider configuration](../../crates/vrealm-state/README.md#dek-providers)
+for every variable, KDF parameters, cloud authentication/emulator behavior, and
+timeout limits. Sealed `state` inspection commands do not need an unlock key.
+
+When using age, identity resolution order is:
 
 1. `--identity <path>` (global flag),
-2. `VREALM_AGE_IDENTITY`,
+2. `VREALM_AGE_IDENTITY` (private-key text or a file),
 3. `.vrealm/identity.age`.
 
-`vrealm init` generates `.vrealm/identity.age` with mode `0600` on unix when it
-is absent. The file contains an age private key; never commit it.
+New age scopes generate `.vrealm/identity.age` with mode `0600` on unix when it
+is absent and no recipients/identity override was supplied. Non-age scopes
+never generate an age identity. The file contains an age private key; never commit it.
 `init` first creates or appends a `.vrealm/` rule in `.gitignore` without
 replacing existing rules. An override (`--identity` or `VREALM_AGE_IDENTITY`)
 must already exist: `init` never generates a private key at a custom path.

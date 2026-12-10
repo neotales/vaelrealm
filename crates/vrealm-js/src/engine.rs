@@ -38,6 +38,25 @@ pub struct EngineConfig {
     pub telemetry_sink: Arc<dyn TelemetrySink>,
 }
 
+/// Engine inputs when the caller has already unlocked a persisted scope key.
+/// No age identity is needed; providers and credentials stay outside the engine.
+pub struct UnlockedEngineConfig {
+    pub project: String,
+    pub stage: String,
+    pub state_root: std::path::PathBuf,
+    pub dek: ScopeDek,
+    pub kid: String,
+    pub telemetry_sink: Arc<dyn TelemetrySink>,
+}
+
+struct EngineSettings {
+    project: String,
+    stage: String,
+    state_root: std::path::PathBuf,
+    age_party: Option<AgeParty>,
+    telemetry_sink: Arc<dyn TelemetrySink>,
+}
+
 /// Summary of one resource, returned by [`VrealmEngine::load`].
 #[derive(Debug, Clone)]
 pub struct LoadedTopology {
@@ -216,7 +235,7 @@ fn interpret_mutation(value: Value) -> HookOutput {
 
 /// The two-phase Vaelrealm engine.
 pub struct VrealmEngine {
-    config: EngineConfig,
+    config: EngineSettings,
     backend: Arc<LocalFsBackend>,
     host: Arc<RealmHostState>,
     runtime: Option<Runtime>,
@@ -235,6 +254,37 @@ impl VrealmEngine {
     /// Returns [`EngineError`] when the HTTP transport or host state cannot be
     /// built.
     pub fn new(config: EngineConfig) -> Result<Self, EngineError> {
+        Self::build(
+            EngineSettings {
+                project: config.project,
+                stage: config.stage,
+                state_root: config.state_root,
+                age_party: Some(config.age_party),
+                telemetry_sink: config.telemetry_sink,
+            },
+            None,
+        )
+    }
+
+    /// Uses an already authenticated scope DEK without generating an age identity.
+    pub fn with_scope_key(config: UnlockedEngineConfig) -> Result<Self, EngineError> {
+        Self::build(
+            EngineSettings {
+                project: config.project,
+                stage: config.stage,
+                state_root: config.state_root,
+                age_party: None,
+                telemetry_sink: config.telemetry_sink,
+            },
+            Some(ScopeState {
+                dek: config.dek,
+                kid: config.kid,
+                persisted: true,
+            }),
+        )
+    }
+
+    fn build(config: EngineSettings, scope: Option<ScopeState>) -> Result<Self, EngineError> {
         let backend = Arc::new(LocalFsBackend::new(config.state_root.clone()));
         let host = Arc::new(
             RealmHostState::new(backend.clone(), Arc::clone(&config.telemetry_sink))
@@ -249,7 +299,7 @@ impl VrealmEngine {
             ephemeral_outputs: BTreeMap::new(),
             opened_ephemerals: Vec::new(),
             loaded: None,
-            scope: None,
+            scope,
         })
     }
 
@@ -289,7 +339,6 @@ impl VrealmEngine {
         };
         self.runtime = Some(runtime);
         self.loaded = Some(topology.clone());
-        self.scope = None;
         Ok(topology)
     }
 
@@ -408,7 +457,9 @@ impl VrealmEngine {
         self.opened_ephemerals.clear();
         self.loaded = None;
         self.runtime = None;
-        self.scope = None;
+        // Scope credentials belong to the engine, not to a module evaluation.
+        // In particular an injected DEK must survive load/reload without an age
+        // fallback. Construct a new engine after externally rotating its key.
     }
 
     fn require_loaded(&self) -> Result<(), EngineError> {
@@ -1313,12 +1364,37 @@ impl VrealmEngine {
         if self.scope.is_some() {
             return Ok(());
         }
+        if let Some(ring) = self
+            .backend
+            .read_scope_keyring(&self.config.project, &self.config.stage)?
+        {
+            let party = self.config.age_party.as_ref().ok_or_else(|| {
+                EngineError::InvalidArgument(
+                    "use with_scope_key for an unlocked non-age keyring".into(),
+                )
+            })?;
+            let dek = ring.open_with_age(party)?;
+            let kid = self
+                .backend
+                .read_scope_meta(&self.config.project, &self.config.stage)?
+                .and_then(|meta| meta.get("kid").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "dek".into());
+            self.scope = Some(ScopeState {
+                dek,
+                kid,
+                persisted: true,
+            });
+            return Ok(());
+        }
         match self
             .backend
             .read_scope_key(&self.config.project, &self.config.stage)?
         {
             Some(bytes) => {
-                let dek = ScopeDek::open_for(&bytes, &self.config.age_party)?;
+                let party = self.config.age_party.as_ref().ok_or_else(|| {
+                    EngineError::InvalidArgument("scope key was not supplied".into())
+                })?;
+                let dek = ScopeDek::open_for(&bytes, party)?;
                 let kid = self
                     .backend
                     .read_scope_meta(&self.config.project, &self.config.stage)?
@@ -1346,7 +1422,11 @@ impl VrealmEngine {
     fn persist_scope(&mut self) -> Result<(), EngineError> {
         let scope = self.scope.as_mut().expect("scope loaded");
         if !scope.persisted {
-            let wrapped = scope.dek.wrap_for(&[&self.config.age_party])?;
+            let party =
+                self.config.age_party.as_ref().ok_or_else(|| {
+                    EngineError::InvalidArgument("scope key was not supplied".into())
+                })?;
+            let wrapped = scope.dek.wrap_for(&[party])?;
             self.backend
                 .write_scope_key(&self.config.project, &self.config.stage, &wrapped)?;
             self.backend.write_scope_meta(

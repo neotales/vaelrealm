@@ -484,3 +484,179 @@ fn referenced_child_replacement_and_fresh_process_retries_keep_old_identity() {
         assert_success(&vrealm(root.path(), &["destroy"]));
     }
 }
+
+fn isolated(directory: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vrealm"))
+        .current_dir(directory)
+        .env_clear()
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
+fn resource_bytes(directory: &Path) -> Vec<Vec<u8>> {
+    let mut paths: Vec<_> = fs::read_dir(directory.join("state/default/default/resources"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect()
+}
+
+#[test]
+fn multi_provider_password_only_unlock_preserves_resources_and_state_id() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    assert_success(&isolated(
+        directory,
+        &["init", "--key-provider", "age"],
+        &[],
+    ));
+    let meta_path = directory.join("state/default/default/scope.meta.json");
+    let meta: serde_json::Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    let id = meta["stateId"].as_str().unwrap();
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    fs::write(
+        directory.join("vrealm.ts"),
+        ENTRY.replace(
+            "inputs: { name: \"thing\" }",
+            "inputs: { name: \"thing\", password: realm.secret(\"synthetic fixture secret\") }",
+        ),
+    )
+    .unwrap();
+    assert_success(&isolated(directory, &["apply"], &[]));
+    let before = resource_bytes(directory);
+    let password = [("VREALM_KEY_PASSWORD", "synthetic break-glass passphrase")];
+    assert_success(&isolated(directory, &["key", "add", "password"], &password));
+    assert_eq!(resource_bytes(directory), before);
+    let list = isolated(directory, &["key", "list"], &[]);
+    assert_success(&list);
+    assert!(stdout(&list).contains("age "));
+    assert!(stdout(&list).contains("password "));
+    fs::remove_file(directory.join(".vrealm/identity.age")).unwrap();
+    let unavailable = isolated(directory, &["plan"], &[]);
+    assert_eq!(unavailable.status.code(), Some(1));
+    assert!(stderr(&unavailable).contains("VREALM_KEY_PASSWORD"));
+    assert_success(&isolated(directory, &["plan"], &password));
+    assert_success(&isolated(directory, &["apply"], &password));
+    assert_eq!(resource_bytes(directory), before);
+    let wrong = isolated(
+        directory,
+        &["apply"],
+        &[
+            ("VREALM_KEY_PROVIDER", "password"),
+            ("VREALM_KEY_PASSWORD", "wrong fixture passphrase"),
+        ],
+    );
+    assert_eq!(wrong.status.code(), Some(1));
+    assert_eq!(resource_bytes(directory), before);
+    assert_success(&isolated(directory, &["init"], &password));
+    assert!(
+        !directory.join(".vrealm/identity.age").exists(),
+        "re-init must not create an unrelated identity"
+    );
+    let again: serde_json::Value = serde_json::from_slice(&fs::read(meta_path).unwrap()).unwrap();
+    assert_eq!(again, meta);
+    let stored: serde_json::Value = serde_json::from_slice(
+        &fs::read(directory.join("state/default/default/exports.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["$stateId"], id);
+    let info = isolated(directory, &["state", "info"], &[]);
+    assert_success(&info);
+    assert!(stdout(&info).contains(id));
+    // The UUID lookup follows exported state after its directory has moved.
+    // It does not decrypt or rewrite the source's resource documents.
+    fs::rename(
+        directory.join("state/default/default"),
+        directory.join("state/default/renamed"),
+    )
+    .unwrap();
+    assert_success(&isolated(
+        directory,
+        &[
+            "init",
+            "--project",
+            "consumer",
+            "--key-provider",
+            "password",
+        ],
+        &password,
+    ));
+    fs::write(directory.join("vrealm.ts"), format!(
+        "import {{ realm }} from 'vael:realm'; const source = realm.fromState('id:{id}'); if (!source || source.thing.name !== 'thing' || '$stateId' in source) throw new Error('bad ID lookup'); const named = realm.fromState('default@renamed'); if (named.thing.name !== source.thing.name) throw new Error('named lookup changed'); realm.export({{ name: source.thing.name }});"
+    )).unwrap();
+    assert_success(&isolated(
+        directory,
+        &["apply", "--project", "consumer"],
+        &password,
+    ));
+    let exports = isolated(
+        directory,
+        &["state", "--project", "consumer", "exports"],
+        &[],
+    );
+    assert_success(&exports);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout(&exports)).unwrap(),
+        serde_json::json!({"name": "thing"})
+    );
+}
+
+#[test]
+fn password_and_gcm_init_without_age_and_legacy_age_read_compatibility() {
+    let gcm_key = "0a".repeat(32);
+    for (kind, env) in [
+        (
+            "password",
+            vec![("VREALM_KEY_PASSWORD", "synthetic initialization passphrase")],
+        ),
+        ("gcm", vec![("VREALM_KEY_GCM", gcm_key.as_str())]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let output = isolated(root.path(), &["init", "--key-provider", kind], &env);
+        assert_success(&output);
+        assert!(stdout(&output).contains(kind));
+        assert!(!root.path().join(".vrealm/identity.age").exists());
+        fs::write(root.path().join("vrealm.ts"), ENTRY).unwrap();
+        assert_success(&isolated(root.path(), &["apply"], &env));
+        assert_success(&isolated(root.path(), &["plan"], &env));
+        assert_success(&isolated(root.path(), &["drift"], &env));
+        assert_success(&isolated(root.path(), &["destroy"], &env));
+    }
+    let root = tempfile::tempdir().unwrap();
+    assert_success(&isolated(root.path(), &["init"], &[]));
+    fs::write(root.path().join("vrealm.ts"), ENTRY).unwrap();
+    assert_success(&isolated(root.path(), &["apply"], &[]));
+    let before = resource_bytes(root.path());
+    // Synthesize the old on-disk format without opening the private identity.
+    fs::remove_file(root.path().join("state/default/default/scope.keys.json")).unwrap();
+    let meta_path = root.path().join("state/default/default/scope.meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    meta.as_object_mut().unwrap().remove("stateId");
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    assert_success(&isolated(root.path(), &["plan"], &[]));
+    assert_success(&isolated(root.path(), &["apply"], &[]));
+    let password = [(
+        "VREALM_KEY_PASSWORD",
+        "synthetic legacy migration passphrase",
+    )];
+    assert_success(&isolated(
+        root.path(),
+        &["key", "add", "password"],
+        &password,
+    ));
+    fs::remove_file(root.path().join(".vrealm/identity.age")).unwrap();
+    assert_success(&isolated(root.path(), &["init"], &password));
+    assert_eq!(resource_bytes(root.path()), before);
+    assert!(
+        root.path()
+            .join("state/default/default/scope.keys.json")
+            .exists()
+    );
+}

@@ -59,6 +59,13 @@ depend on persistent resources; supply connection configuration explicitly.
 Docker connections negotiate `min(client, daemon)` via unversioned `/version`
 before any versioned operation. Scope exports resolve output references;
 `fromState("project@stage")` selects exactly that scope and returns null if absent.
+`fromState("id:<stateId>")` scans immutable UUIDv7 scope IDs; duplicate IDs fail
+closed, absent IDs return null, and reserved export metadata is not exposed.
+The CLI resolves DEK providers before constructing the engine with
+`UnlockedEngineConfig` / `VrealmEngine::with_scope_key`; no age identity is
+needed for password, GCM, or KMS scopes. The existing `EngineConfig` age API
+remains available to embedders. A DEK belongs to the engine lifetime and
+survives module reloads; construct a new engine after external key rotation.
 
 `apply` is fail-closed: observed remote drift under `OnDrift::Error` or a resource's
 error policy aborts with `EngineError::DriftBlocked` before any mutation is sent,

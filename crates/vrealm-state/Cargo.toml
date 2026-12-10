@@ -10,12 +10,21 @@ publish = false
 readme = "README.md"
 
 [dependencies]
+# aes-gcm's zeroize flag alone does not wipe its AES/GHASH backend schedules.
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.5", features = ["zeroize"] }
 neotales-age.workspace = true
 base64 = "0.22"
+bytes = "1"
 blake3.workspace = true
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
+ghash = { version = "0.5", features = ["zeroize"] }
 hkdf = "0.12"
+hmac = "0.12"
+polyval = { version = "0.6", features = ["zeroize"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +33,12 @@ subtle = "2.6"
 thiserror.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing"] }
 zeroize = { workspace = true, features = ["derive"] }
+uuid = { version = "1", features = ["v7"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
 
 [lints]
 workspace = true

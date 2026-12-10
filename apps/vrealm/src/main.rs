@@ -18,8 +18,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use vrealm_core::{ExecutionMode, NoopTelemetrySink, OnDrift, PlanAction, TelemetrySink};
-use vrealm_js::{ApplyReport, DestroyReport, EngineConfig, ExecutionPlan, VrealmEngine};
-use vrealm_state::{AgeParty, LocalFsBackend, ResourceIndex, ScopeDek, StateBackend};
+use vrealm_js::{ApplyReport, DestroyReport, ExecutionPlan, UnlockedEngineConfig, VrealmEngine};
+use vrealm_state::{
+    AgeParty, KeyProvider, KeyProviderKind, LocalFsBackend, ProviderEnvironment, ResourceIndex,
+    ScopeDek, ScopeKeyContext, ScopeKeyring, StateBackend, key_provider,
+};
+use zeroize::Zeroizing;
 
 /// Default entry module, relative to the working directory.
 const DEFAULT_ENTRY: &str = "vrealm.ts";
@@ -59,8 +63,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create the identity, scope key, and starter module.
+    /// Initialize a scope ID, DEK provider, and starter module.
     Init(InitArgs),
+    /// List or add scope DEK encryption providers without rewriting resources.
+    Key(KeyArgs),
     /// Show what apply would change without mutating anything.
     Plan(PlanArgs),
     /// Converge remote state to the module.
@@ -80,8 +86,27 @@ struct InitArgs {
     /// Directory that receives `.vrealm/` and `state/`.
     #[arg(long, default_value = ".")]
     dir: PathBuf,
+    /// Scope DEK envelope provider (otherwise resolve from the environment).
+    #[arg(long)]
+    key_provider: Option<KeyProviderKind>,
     #[command(flatten)]
     scope: ScopeArgs,
+}
+
+#[derive(Debug, Args)]
+struct KeyArgs {
+    #[arg(long, global = true, default_value = "default")]
+    project: String,
+    #[arg(long, global = true, default_value = "default")]
+    stage: String,
+    #[command(subcommand)]
+    command: KeyCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum KeyCommand {
+    List,
+    Add { provider: KeyProviderKind },
 }
 
 #[derive(Debug, Args)]
@@ -168,6 +193,8 @@ struct StateArgs {
 
 #[derive(Debug, Subcommand)]
 enum StateCommand {
+    /// Print scope metadata, including its immutable stateId.
+    Info,
     /// Forget a tracked resource without deleting its remote object.
     Forget {
         /// Fully-qualified resource name.
@@ -258,7 +285,8 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Init(args) => init(&cli.identity, args),
+        Command::Init(args) => init(&cli.identity, args).await,
+        Command::Key(args) => key(&cli.identity, args).await,
         Command::Plan(args) => plan(&cli.identity, args).await,
         Command::Apply(args) => apply(&cli.identity, args).await,
         Command::Drift(args) => drift(&cli.identity, args).await,
@@ -268,45 +296,68 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode> {
+async fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode> {
     fs::create_dir_all(&args.dir)?;
     ensure_private_gitignore(&args.dir)?;
-    let custom_identity = custom_identity_path(identity_override);
-    let identity_path = custom_identity
-        .clone()
-        .unwrap_or_else(|| args.dir.join(DEFAULT_IDENTITY));
-    let party = if identity_path.exists() {
-        AgeParty::from_private_key(&read_private_key(&identity_path)?)?
-    } else {
-        if custom_identity.is_some() {
-            return Err(io::Error::other(
-                "custom identity file must already exist; refusing to generate a private key at an unverified custom path. Omit --identity and VREALM_AGE_IDENTITY to generate the protected default",
-            ).into());
-        }
-        let (party, private_key) = AgeParty::generate_with_private_key()?;
-        write_identity_file(&identity_path, &party, &private_key)?;
-        party
-    };
-
     let backend = LocalFsBackend::new(&args.dir);
     let project = args.scope.project.as_str();
     let stage = args.scope.stage.as_str();
-    if backend.read_scope_key(project, stage)?.is_none() {
-        let dek = ScopeDek::generate()?;
-        let wrapped = dek.wrap_for(&[&party])?;
-        backend.write_scope_key(project, stage, &wrapped)?;
-        backend.write_scope_meta(
-            project,
-            stage,
-            &json!({ "kid": format!("dek-{}", now_unix()) }),
-        )?;
-    } else if backend.read_scope_meta(project, stage)?.is_none() {
-        backend.write_scope_meta(
-            project,
-            stage,
-            &json!({ "kid": format!("dek-{}", now_unix()) }),
-        )?;
+    let mut env = ProviderEnvironment::capture();
+    if let Some(kind) = args.key_provider {
+        env = env.with_provider(kind);
     }
+    let lease = backend.acquire_lock(
+        project,
+        stage,
+        "vrealm-init",
+        "init",
+        std::time::Duration::from_secs(300),
+    )?;
+    let outcome = async {
+        let existing = ScopeKeyring::read(&backend, project, stage)?;
+        let chosen = if existing.is_some() {
+            env.explicit_provider()?.unwrap_or(KeyProviderKind::Age)
+        } else {
+            env.creation_provider()?
+        };
+        if chosen == KeyProviderKind::Age
+            && (existing.is_none() || identity_override.is_some()
+                || std::env::var_os("VREALM_AGE_IDENTITY").is_some()) {
+            ensure_age_identity(&args.dir, identity_override)?;
+        }
+        let mut meta = backend.read_scope_meta(project, stage)?.unwrap_or_else(|| json!({"kid": format!("dek-{}", now_unix())}));
+        let has_id = meta.get("stateId").is_some();
+        let state_id = meta.get("stateId").and_then(Value::as_str).map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let (ring, active) = if let Some(ring) = existing {
+            // Authenticate before any metadata/keyring change; never replace a
+            // scope DEK when an existing credential is absent or incorrect.
+            let (_, active) = key_provider::resolve(&backend, project, stage, identity_override.as_deref(), &env).await?;
+            if !has_id && ring.entries.iter().any(|e| e.provider != KeyProviderKind::Age) {
+                return Err(io::Error::other("existing non-age keyring has no stateId; explicit rewrapping migration is required").into());
+            }
+            (ring, active)
+        } else {
+            if !backend.list_resources(project, stage)?.is_empty() {
+                return Err(io::Error::other("scope key is missing but resources exist; restore the original keyring").into());
+            }
+            let provider = KeyProvider::new(chosen, &env, &args.dir, identity_override.as_deref())?;
+            let dek = ScopeDek::generate()?;
+            let context = ScopeKeyContext { project, stage, state_id: Some(&state_id) };
+            let entry = provider.wrap(&context, &dek).await?;
+            (ScopeKeyring { entries: vec![entry], ..ScopeKeyring::default() }, chosen)
+        };
+        meta.as_object_mut().ok_or_else(|| io::Error::other("scope metadata is not an object"))?
+            .insert("stateId".into(), json!(state_id));
+        backend.write_scope_meta(project, stage, &meta)?;
+        backend.write_scope_keyring(project, stage, &ring)?;
+        let exports = backend.read_exports(project, stage)?.unwrap_or_else(|| json!({}));
+        backend.write_exports(project, stage, &exports)?;
+        Ok::<_, Box<dyn StdError>>((state_id, active))
+    }.await;
+    let released = backend.release_lock(project, stage, &lease);
+    let (state_id, active) = outcome?;
+    released?;
 
     let entry = args.dir.join(DEFAULT_ENTRY);
     if !entry.exists() {
@@ -319,9 +370,104 @@ fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode>
         project,
         stage
     );
-    println!("  identity  {}", identity_path.display());
-    println!("  scope     state/{project}/{stage}/scope.key.age");
+    println!("  stateId   {state_id}");
+    println!("  provider  {active}");
+    println!("  scope     state/{project}/{stage}/scope.keys.json");
     println!("  entry     {}", entry.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn ensure_age_identity(root: &Path, identity_override: &Option<PathBuf>) -> Result<()> {
+    let source = std::env::var("VREALM_AGE_IDENTITY")
+        .ok()
+        .map(Zeroizing::new);
+    if identity_override.is_none()
+        && source
+            .as_ref()
+            .is_some_and(|s| s.starts_with("AGE-SECRET-KEY-"))
+    {
+        return Ok(());
+    }
+    let custom = identity_override.as_ref().cloned().or_else(|| {
+        source
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(s.as_str()))
+    });
+    let path = custom
+        .as_ref()
+        .map_or_else(|| root.join(DEFAULT_IDENTITY), |path| root.join(path));
+    if path.exists() {
+        return Ok(());
+    }
+    if custom.is_some() {
+        return Err(io::Error::other("custom identity file must already exist; refusing to generate a private key at an unverified custom path").into());
+    }
+    if std::env::var_os("VREALM_AGE_RECIPIENTS").is_some() {
+        return Ok(());
+    }
+    let (party, private) = AgeParty::generate_with_private_key()?;
+    let private = Zeroizing::new(private);
+    write_identity_file(&path, &party, &private)
+}
+
+async fn key(identity: &Option<PathBuf>, args: KeyArgs) -> Result<ExitCode> {
+    let root = std::env::current_dir()?;
+    let backend = LocalFsBackend::new(&root);
+    let (project, stage) = (args.project.as_str(), args.stage.as_str());
+    if matches!(args.command, KeyCommand::List) {
+        let ring = ScopeKeyring::read(&backend, project, stage)?
+            .ok_or_else(|| io::Error::other("scope is not initialized"))?;
+        for entry in ring.entries {
+            println!("{} {}", entry.provider, entry.id);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let KeyCommand::Add { provider: kind } = args.command else {
+        unreachable!()
+    };
+    let lease = backend.acquire_lock(
+        project,
+        stage,
+        "vrealm-key",
+        "key-add",
+        std::time::Duration::from_secs(300),
+    )?;
+    let outcome = async {
+        let env = ProviderEnvironment::capture();
+        let (dek, _) =
+            key_provider::resolve(&backend, project, stage, identity.as_deref(), &env).await?;
+        let mut ring = ScopeKeyring::read(&backend, project, stage)?
+            .ok_or_else(|| io::Error::other("scope is not initialized"))?;
+        let mut meta = backend.read_scope_meta(project, stage)?.unwrap_or_else(|| json!({"kid": "dek"}));
+        let migrated = meta.get("stateId").is_none();
+        if migrated {
+            if ring.entries.iter().any(|entry| entry.provider != KeyProviderKind::Age) {
+                return Err(io::Error::other("existing non-age keyring has no stateId; explicit rewrapping migration is required").into());
+            }
+            meta.as_object_mut().ok_or_else(|| io::Error::other("scope metadata is not an object"))?
+                .insert("stateId".into(), json!(uuid::Uuid::now_v7().to_string()));
+        }
+        let context = ScopeKeyContext {
+            project,
+            stage,
+            state_id: meta["stateId"].as_str(),
+        };
+        let provider = KeyProvider::new(kind, &env, &root, identity.as_deref())?;
+        ring.entries.push(provider.wrap(&context, &dek).await?);
+        if migrated {
+            let exports = backend.read_exports(project, stage)?.unwrap_or_else(|| json!({}));
+            backend.write_scope_meta(project, stage, &meta)?;
+            backend.write_exports(project, stage, &exports)?;
+        }
+        backend.write_scope_keyring(project, stage, &ring)?;
+        Ok::<_, Box<dyn StdError>>(())
+    }
+    .await;
+    let released = backend.release_lock(project, stage, &lease);
+    outcome?;
+    released?;
+    println!("Added {kind}; resource files unchanged.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -461,6 +607,13 @@ fn state(args: StateArgs) -> Result<ExitCode> {
     let project = args.project.as_str();
     let stage = args.stage.as_str();
     match args.command {
+        StateCommand::Info => {
+            print_json(
+                &backend
+                    .read_scope_meta(project, stage)?
+                    .unwrap_or_else(|| json!({})),
+            );
+        }
         StateCommand::Forget { fqn } => {
             let lease = backend.acquire_lock(
                 project,
@@ -540,49 +693,14 @@ fn force_unlock(args: ForceUnlockArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn resolve_identity_path(identity_override: &Option<PathBuf>, cwd: &Path) -> PathBuf {
-    custom_identity_path(identity_override).unwrap_or_else(|| cwd.join(DEFAULT_IDENTITY))
-}
-
-fn custom_identity_path(identity_override: &Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(path) = identity_override {
-        return Some(path.clone());
-    }
-    if let Some(value) = std::env::var_os("VREALM_AGE_IDENTITY")
-        && !value.is_empty()
-    {
-        return Some(PathBuf::from(value));
-    }
-    None
-}
-
-fn read_private_key(path: &Path) -> Result<String> {
-    let text = fs::read_to_string(path).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("could not read identity file {}: {error}", path.display()),
-        )
-    })?;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        return Ok(line.to_owned());
-    }
-    Err(io::Error::other(format!(
-        "identity file {} has no private key",
-        path.display()
-    ))
-    .into())
-}
-
 fn write_identity_file(path: &Path, party: &AgeParty, private_key: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let public_key = party.public_key()?;
-    let body = format!("# vrealm identity\n# public key: {public_key}\n{private_key}\n");
+    let body = Zeroizing::new(format!(
+        "# vrealm identity\n# public key: {public_key}\n{private_key}\n"
+    ));
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -596,20 +714,33 @@ fn write_identity_file(path: &Path, party: &AgeParty, private_key: &str) -> Resu
     Ok(())
 }
 
-fn build_engine(identity_override: &Option<PathBuf>, scope: &ScopeArgs) -> Result<VrealmEngine> {
+async fn build_engine(
+    identity_override: &Option<PathBuf>,
+    scope: &ScopeArgs,
+) -> Result<VrealmEngine> {
     let root = std::env::current_dir()?;
-    let identity_path = resolve_identity_path(identity_override, &root);
-    let private_key = read_private_key(&identity_path)?;
-    let party = AgeParty::from_private_key(&private_key)?;
+    let backend = LocalFsBackend::new(&root);
+    let (dek, _) = key_provider::resolve_from_env(
+        &backend,
+        &scope.project,
+        &scope.stage,
+        identity_override.as_deref(),
+    )
+    .await?;
+    let kid = backend
+        .read_scope_meta(&scope.project, &scope.stage)?
+        .and_then(|meta| meta["kid"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "dek".into());
     let sink: Arc<dyn TelemetrySink> = Arc::new(NoopTelemetrySink);
-    let config = EngineConfig {
+    let config = UnlockedEngineConfig {
         project: scope.project.clone(),
         stage: scope.stage.clone(),
         state_root: root,
-        age_party: party,
+        dek,
+        kid,
         telemetry_sink: sink,
     };
-    Ok(VrealmEngine::new(config)?)
+    Ok(VrealmEngine::with_scope_key(config)?)
 }
 
 async fn load_engine(
@@ -617,7 +748,7 @@ async fn load_engine(
     scope: &ScopeArgs,
     entry: &Path,
 ) -> Result<VrealmEngine> {
-    let mut engine = build_engine(identity_override, scope)?;
+    let mut engine = build_engine(identity_override, scope).await?;
     engine.load(entry).await?;
     Ok(engine)
 }
