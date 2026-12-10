@@ -1,30 +1,31 @@
 import { realm } from "vael:realm";
 import { docker } from "vael:realm/docker";
 
-export interface NetworkProps { host?: string; name: string; driver?: string; labels?: Record<string, string> }
+export type NetworkProps = Parameters<typeof docker.createNetwork>[0] & {
+  dependsOn?: string[];
+};
 
-/** Declare a Docker network. Name and driver changes require replacement. */
+/** Own a network. Docker cannot update driver options or labels in place. */
 export function network(fqn: string, props: NetworkProps) {
   return realm.resource<NetworkProps, { id: string }>(fqn, {
-    type: "docker.network", inputs: props, replaceOnChange: ["name", "driver"],
+    type: "docker.network",
+    inputs: props,
+    dependsOn: props.dependsOn,
+    replaceOnChange: ["host", "name", "driver", "internal", "labels", "options"],
     async create({ inputs }) {
       const result = await docker.createNetwork(inputs);
       return { outputs: { id: result.id } };
     },
     async read({ inputs, state }) {
-      const networks = await docker.listNetworks({ host: inputs.host });
-      // The daemon reports lowercase `id` and `name`; older payloads used
-      // `Id`/`ID`, so accept all three while the state ID leads the match.
-      const found = networks.find((n) => {
-        const id = String(n.id ?? n.Id ?? n.ID ?? "");
-        if (state)
-          return id === state.id;
-        return n.name === inputs.name || n.Name === inputs.name;
-      });
-      return found ? { exists: true, outputs: { id: String(found.id ?? found.Id ?? found.ID) } } : { exists: false };
+      const found = await docker.inspectNetwork(state?.id ?? inputs.name, { host: inputs.host });
+      if (!found)
+        return { exists: false };
+      // The native typed inspection nests stable fields under `network`.
+      const summary = found.network as Record<string, unknown>;
+      return { exists: true, outputs: { id: String(summary.id) } };
     },
     async delete({ inputs, state }) {
-      if (state)
+      if (state && await docker.inspectNetwork(state.id, { host: inputs.host }))
         await docker.removeNetwork(state.id, { host: inputs.host });
     },
   });

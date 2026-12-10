@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use neotales_docker::{
     ContainerCreateOptions, ContainerHostConfig, ContainerPortBinding, DockerClient, Endpoint,
-    ImagePullOptions, NetworkCreateOptions, PortMapping, VolumeCreateOptions,
+    ImagePullOptions, ImageRemoveOptions, NetworkCreateOptions, PortMapping, RestartPolicy,
+    VolumeCreateOptions,
 };
 use serde_json::Value;
 use vaeljs_lite_core::{HostError, HostModule, HostValue};
@@ -27,6 +28,7 @@ const OPERATIONS: &[&str] = &[
     "stopContainer",
     "removeContainer",
     "listNetworks",
+    "inspectNetwork",
     "createNetwork",
     "removeNetwork",
     "listVolumes",
@@ -34,6 +36,8 @@ const OPERATIONS: &[&str] = &[
     "createVolume",
     "removeVolume",
     "pullImage",
+    "inspectImage",
+    "removeImage",
 ];
 
 /// Builds the `vael:realm/docker` module.
@@ -81,7 +85,13 @@ async fn run(
 ) -> Result<HostValue, HostError> {
     state.authorize_remote(matches!(
         operation,
-        "listContainers" | "inspectContainer" | "listNetworks" | "listVolumes" | "inspectVolume"
+        "listContainers"
+            | "inspectContainer"
+            | "listNetworks"
+            | "inspectNetwork"
+            | "listVolumes"
+            | "inspectVolume"
+            | "inspectImage"
     ))?;
     match operation {
         "listContainers" => {
@@ -97,7 +107,15 @@ async fn run(
             let id = string_arg(state, &args, 0, "inspectContainer(id)")?;
             let client = connect(options_at(&args, 1)?.as_ref()).await?;
             match client.inspect_container(&id).await {
-                Ok(value) => Ok(json_to_host(&value)),
+                Ok(mut value) => {
+                    // A fresh engine may inspect a container whose secret handles
+                    // belonged to another arena. Never expose raw environment
+                    // values, even when no current redactor knows the plaintext.
+                    if let Some(env) = value.pointer_mut("/Config/Env") {
+                        *env = Value::Null;
+                    }
+                    to_host(state, &value)
+                }
                 Err(error) if is_not_found(&error) => Ok(HostValue::Null),
                 Err(error) => Err(docker_error(state, &error)),
             }
@@ -161,11 +179,23 @@ async fn run(
             if let Some(driver) = options.get("driver").and_then(Value::as_str) {
                 create.driver = Some(driver.to_owned());
             }
+            create.internal = options.get("internal").and_then(Value::as_bool);
+            create.labels = string_map(&options, "labels")?;
+            create.options = string_map(&options, "options")?;
             let result = client
                 .create_network(create)
                 .await
                 .map_err(|error| docker_error(state, &error))?;
             to_host(state, &result)
+        }
+        "inspectNetwork" => {
+            let id = string_arg(state, &args, 0, "inspectNetwork(id)")?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
+            match client.inspect_network(&id, None).await {
+                Ok(value) => to_host(state, &value),
+                Err(error) if is_not_found(&error) => Ok(HostValue::Null),
+                Err(error) => Err(docker_error(state, &error)),
+            }
         }
         "removeNetwork" => {
             let name = string_arg(state, &args, 0, "removeNetwork(name)")?;
@@ -203,6 +233,8 @@ async fn run(
             if let Some(driver) = options.get("driver").and_then(Value::as_str) {
                 create.driver = Some(driver.to_owned());
             }
+            create.labels = string_map(&options, "labels")?;
+            create.driver_options = string_map(&options, "driverOpts")?;
             let volume = client
                 .create_volume(create)
                 .await
@@ -236,15 +268,50 @@ async fn run(
             let mut events = Vec::new();
             while let Some(item) = stream.next().await {
                 let event = item.map_err(|error| docker_error(state, &error))?;
-                events.push(serde_json::to_value(&event).unwrap_or(Value::Null));
-                if events.len() >= 256 {
-                    break;
+                // Bound retained progress, not the pull itself: dropping the
+                // stream early can cancel an unfinished image download.
+                if events.len() < 256 {
+                    events.push(serde_json::to_value(&event).unwrap_or(Value::Null));
                 }
             }
-            Ok(json_to_host(&serde_json::json!({
-                "pulled": true,
-                "events": events,
-            })))
+            to_host(
+                state,
+                &serde_json::json!({
+                    "pulled": true,
+                    "events": events,
+                }),
+            )
+        }
+        "inspectImage" => {
+            let image = string_arg(state, &args, 0, "inspectImage(image)")?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
+            match client.inspect_image(&image).await {
+                Ok(value) => to_host(state, &value),
+                Err(error) if is_not_found(&error) => Ok(HostValue::Null),
+                Err(error) => Err(docker_error(state, &error)),
+            }
+        }
+        "removeImage" => {
+            let image = string_arg(state, &args, 0, "removeImage(image)")?;
+            let options = options_at(&args, 1)?.unwrap_or(Value::Null);
+            let client = connect(Some(&options)).await?;
+            client
+                .remove_image(
+                    &image,
+                    Some(ImageRemoveOptions {
+                        force: options
+                            .get("force")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        no_prune: options
+                            .get("noPrune")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    }),
+                )
+                .await
+                .map_err(|error| docker_error(state, &error))?;
+            Ok(HostValue::Undefined)
         }
         other => Err(HostError::with_code(
             "DOCKER_OP",
@@ -260,12 +327,12 @@ async fn connect(options: Option<&Value>) -> Result<DockerClient, HostError> {
     let client = match host {
         Some(host) => {
             let endpoint = Endpoint::parse(host)
-                .map_err(|error| HostError::with_code("DOCKER_ENDPOINT", error.to_string()))?;
+                .map_err(|_| HostError::with_code("DOCKER_ENDPOINT", "Invalid Docker endpoint"))?;
             DockerClient::connect_endpoint(&endpoint)
-                .map_err(|error| HostError::with_code("DOCKER_CONNECT", error.to_string()))
+                .map_err(|_| HostError::with_code("DOCKER_CONNECT", "Docker connection failed"))
         }
         None => DockerClient::connect_defaults()
-            .map_err(|error| HostError::with_code("DOCKER_CONNECT", error.to_string())),
+            .map_err(|_| HostError::with_code("DOCKER_CONNECT", "Docker connection failed")),
     }?;
     // /version is unversioned; the library lowers to min(client, daemon).
     client.negotiate_version().await.map_err(|_| {
@@ -306,6 +373,12 @@ fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect();
     }
+    if let Some(entrypoint) = object.get("entrypoint") {
+        options.entrypoint = Some(
+            serde_json::from_value(entrypoint.clone())
+                .map_err(|_| HostError::type_error("entrypoint must be an array of strings"))?,
+        );
+    }
     if let Some(exposed) = object.get("exposedPorts").and_then(Value::as_array) {
         options.exposed_ports = exposed
             .iter()
@@ -324,6 +397,17 @@ fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {
 
     let mut host = ContainerHostConfig::default();
     let mut host_used = false;
+    if let Some(policy) = object.get("restartPolicy") {
+        let name = policy
+            .as_str()
+            .filter(|name| matches!(*name, "no" | "always" | "unless-stopped" | "on-failure"))
+            .ok_or_else(|| HostError::type_error("Invalid Docker restartPolicy"))?;
+        host.restart_policy = Some(RestartPolicy {
+            name: name.to_owned(),
+            maximum_retry_count: None,
+        });
+        host_used = true;
+    }
 
     // Ports are `{ "<container-port>/<proto>": <host-port> }`. Bind them to the
     // loopback interface so a test or local service is not exposed on every
@@ -437,8 +521,41 @@ fn string_arg(
 
 fn to_host<T: serde::Serialize>(state: &RealmHostState, value: &T) -> Result<HostValue, HostError> {
     serde_json::to_value(value)
-        .map(|value| json_to_host(&value))
+        .map(|mut value| {
+            scrub_value(state, &mut value);
+            json_to_host(&value)
+        })
         .map_err(|error| HostError::with_code("DOCKER_SERIALIZE", state.scrub(&error.to_string())))
+}
+
+fn scrub_value(state: &RealmHostState, value: &mut Value) {
+    match value {
+        Value::String(text) => *text = state.scrub(text),
+        Value::Array(items) => {
+            for item in items {
+                scrub_value(state, item);
+            }
+        }
+        Value::Object(items) => {
+            for item in items.values_mut() {
+                scrub_value(state, item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn string_map(
+    value: &Value,
+    key: &str,
+) -> Result<Option<std::collections::BTreeMap<String, String>>, HostError> {
+    value
+        .get(key)
+        .map(|map| {
+            serde_json::from_value(map.clone())
+                .map_err(|_| HostError::type_error(format!("{key} must be a string map")))
+        })
+        .transpose()
 }
 
 fn docker_error(state: &RealmHostState, error: &neotales_docker::Error) -> HostError {
@@ -460,6 +577,7 @@ export const docker = {
     stopContainer: (id, opts) => native.stopContainer(id, opts),
     removeContainer: (id, opts) => native.removeContainer(id, opts),
     listNetworks: (opts) => native.listNetworks(opts),
+    inspectNetwork: (id, opts) => native.inspectNetwork(id, opts),
     createNetwork: (opts) => native.createNetwork(opts),
     removeNetwork: (name, opts) => native.removeNetwork(name, opts),
     listVolumes: (opts) => native.listVolumes(opts),
@@ -467,5 +585,7 @@ export const docker = {
     createVolume: (opts) => native.createVolume(opts),
     removeVolume: (name, opts) => native.removeVolume(name, opts),
     pullImage: (image, opts) => native.pullImage(image, opts),
+    inspectImage: (image, opts) => native.inspectImage(image, opts),
+    removeImage: (image, opts) => native.removeImage(image, opts),
 };
 "#;
