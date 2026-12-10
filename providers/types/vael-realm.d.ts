@@ -39,7 +39,32 @@ declare module "vael:realm/docker" {
 declare module "vael:realm/sql" {
   import type { SecretRef } from "vael:realm";
   export interface PgConnOpts { host: string; port?: number; user: string; password: string | SecretRef; database: string; allowLoopbackPlaintext?: boolean }
-  export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }>; pgSetRolePassword(conn: PgConnOpts, roleName: string, password: string | SecretRef): Promise<{ rowsAffected: number }> };
+  export interface MssqlConnOpts { host: string; port?: number; user: string; password: string | SecretRef; database: string; allowLoopbackPlaintext?: boolean; insecureSkipVerify?: boolean }
+  export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }>; pgSetRolePassword(conn: PgConnOpts, roleName: string, password: string | SecretRef): Promise<{ rowsAffected: number }>;
+    mssqlExec(conn: MssqlConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>;
+    /** Conservative read-only SELECT grammar; no functions, joins, CTEs, batches or SELECT INTO. */
+    mssqlQuery(conn: MssqlConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }>;
+    /** Creates/changes a SQL-auth login password, rendering DDL only in Rust. */
+    mssqlLogin(conn: MssqlConnOpts, name: string, password: SecretRef, create: boolean): Promise<{ rowsAffected: number }>;
+  };
+}
+declare module "vael:realm/runner" {
+  import type { SecretRef } from "vael:realm";
+  export interface RunResult { exitCode: number; stdout: string; stderr: string }
+  export interface LocalRunOptions { cmd: string; args?: string[]; cwd?: string; env?: Record<string, string | SecretRef>; timeoutMs?: number; readOnly?: boolean }
+  export interface SshRunOptions {
+    host: string; port?: number; username: string;
+    auth: { type: "key"; privateKey: SecretRef; passphrase?: SecretRef } | { type: "password"; password: SecretRef };
+    /** OpenSSH known_hosts document text, not a file path. */
+    knownHosts?: string; insecureAcceptHostKey?: boolean;
+    cmd: string; env?: Record<string, string | SecretRef>; timeoutMs?: number; readOnly?: boolean;
+  }
+  export const runner: {
+    /** Never allowed during load. Plan requires readOnly:true. Default deadline 60s; 4 MiB per output stream. */
+    local(opts: LocalRunOptions): Promise<RunResult>;
+    /** Same phase/deadline/output rules as local; credentials require secret handles. */
+    ssh(opts: SshRunOptions): Promise<RunResult>;
+  };
 }
 declare module "vael:realm/vault" {
   import type { SecretRef, EphemeralSecretRef } from "vael:realm";

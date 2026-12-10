@@ -23,6 +23,8 @@ neotales-resilience = "0.0.0-alpha.2"
 neotales-resilience-http = "0.0.0-alpha.2"
 neotales-dbapi = "0.0.0-alpha.3"
 neotales-dbapi-postgres = "0.0.0-alpha.3"
+neotales-dbapi-mssql = "=0.0.0-alpha.3"
+neotales-ssh = "=0.0.0-alpha.5"
 neotales-vaults = { version = "0.0.0-alpha.3", features = [
     "local-json",
     "age-json",
@@ -43,6 +45,7 @@ tokio = { version = "1", features = [
     "io-util",
     "time",
     "sync",
+    "process",
 ] }
 serde.workspace = true
 serde_json.workspace = true

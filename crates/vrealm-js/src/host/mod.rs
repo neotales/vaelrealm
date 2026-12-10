@@ -1,8 +1,9 @@
-//! Shared host state and the five `vael:realm*` module constructors.
+//! Shared host state and the six `vael:realm*` module constructors.
 
 pub(crate) mod docker;
 pub(crate) mod http;
 pub(crate) mod realm;
+pub(crate) mod runner;
 pub(crate) mod sql;
 pub(crate) mod vault;
 
@@ -360,6 +361,7 @@ pub(crate) fn build_host_modules(state: Arc<RealmHostState>) -> Vec<HostModule> 
         http::module(Arc::clone(&state)),
         docker::module(Arc::clone(&state)),
         sql::module(Arc::clone(&state)),
+        runner::module(Arc::clone(&state)),
         vault::module(state),
     ]
 }
