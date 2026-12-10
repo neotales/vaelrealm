@@ -737,6 +737,16 @@ async fn secret_and_ephemeral_rotations_update_remote_without_plaintext_state() 
                 .get("$ephemeralHash")
                 .is_some()
         );
+        assert!(
+            record["resolvedInputs"]["bootstrap"]
+                .get("$ephemeralHash")
+                .is_some()
+        );
+        assert!(
+            record["resolvedInputs"]["password"]
+                .get("$secret")
+                .is_some()
+        );
         // Reload mints fresh handles; identity must still depend on secret value.
         engine.load(&entry).await.unwrap();
         assert!(
@@ -757,6 +767,7 @@ async fn secret_and_ephemeral_rotations_update_remote_without_plaintext_state() 
         assert_eq!(fs::read(file).unwrap(), bytes);
         if index == 3 {
             let original_secret = record["inputs"]["password"].clone();
+            let original_resolved_secret = record["resolvedInputs"]["password"].clone();
             fs::write(&entry, source.replace("revision: 1", "revision: 2")).unwrap();
             engine.load(&entry).await.unwrap();
             engine
@@ -767,6 +778,10 @@ async fn secret_and_ephemeral_rotations_update_remote_without_plaintext_state() 
             assert_eq!(
                 updated["inputs"]["password"], original_secret,
                 "unrelated update churned ciphertext"
+            );
+            assert_eq!(
+                updated["resolvedInputs"]["password"], original_resolved_secret,
+                "unrelated update churned resolved-input ciphertext"
             );
         }
     }
@@ -898,4 +913,101 @@ async fn realm_http_custom_resource_full_lifecycle() {
     assert!(resource_files(root.path()).is_empty());
 
     server.abort();
+}
+
+#[tokio::test]
+async fn refused_apply_keeps_ephemeral_open_read_and_cleanup_read_only() {
+    for refusal in ["drift", "orphan", "type"] {
+        let state = Arc::new(Mutex::new(ServerState::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve(listener, state.clone()));
+        let root = TempRoot::new();
+        let entry = root.path().join("preflight.ts");
+        let sink = Arc::new(InMemoryTelemetrySink::new(256));
+        let mut engine = VrealmEngine::new(EngineConfig {
+            project: "test".into(),
+            stage: "stage".into(),
+            state_root: root.path().clone(),
+            age_party: AgeParty::generate().unwrap(),
+            telemetry_sink: sink.clone(),
+        })
+        .unwrap();
+        fs::write(
+            &entry,
+            r#"import { realm } from "vael:realm";
+            realm.resource("thing", { type: "test", inputs: {},
+                create() { return { outputs: { id: "old" } }; }, delete() {} });"#,
+        )
+        .unwrap();
+        engine.load(&entry).await.unwrap();
+        engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap();
+        let resource = match refusal {
+            "orphan" => String::new(),
+            _ => format!(
+                r#"realm.resource("thing", {{ type: "{}", inputs: {{}},
+                    async read() {{
+                        await probe("read");
+                        return {{ exists: true, outputs: {{ id: "changed" }} }};
+                    }},
+                    async create() {{ await probe("create"); return {{ outputs: {{}} }}; }},
+                    async delete() {{ await probe("delete"); }}
+                }});"#,
+                if refusal == "type" { "other" } else { "test" }
+            ),
+        };
+        fs::write(
+            &entry,
+            format!(
+                r#"import {{ realm }} from "vael:realm";
+                import {{ http }} from "vael:realm/http";
+                async function probe(stage) {{
+                    try {{
+                        await http.put("http://{address}/widget", {{ json: {{ name: stage }} }});
+                        realm.telemetry.log("info", "allowed:" + stage);
+                    }} catch (_) {{
+                        realm.telemetry.log("info", "denied:" + stage);
+                    }}
+                }}
+                realm.ephemeral("session", {{
+                    async open() {{ await probe("open"); return {{ id: "session" }}; }},
+                    async close(outputs) {{
+                        if (outputs.id !== "session") throw new Error("wrong close");
+                        await probe("close");
+                    }}
+                }});
+                {resource}"#
+            ),
+        )
+        .unwrap();
+        engine.load(&entry).await.unwrap();
+        let error = engine
+            .apply(ExecutionMode::Strict, OnDrift::Error)
+            .await
+            .unwrap_err();
+        if refusal == "drift" {
+            assert!(matches!(error, EngineError::DriftBlocked(_)));
+        }
+        assert_eq!(state.lock().unwrap().mutations(), (0, 0, 0), "{refusal}");
+        let logs: Vec<_> = sink
+            .snapshot()
+            .into_iter()
+            .filter_map(|event| match event {
+                vrealm_core::TelemetryEvent::Log { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        if refusal != "type" {
+            assert!(logs.contains(&"denied:open".to_owned()));
+            assert!(logs.contains(&"denied:close".to_owned()));
+        }
+        if refusal == "drift" {
+            assert!(logs.contains(&"denied:read".to_owned()));
+        }
+        assert!(logs.iter().all(|message| message.starts_with("denied:")));
+        server.abort();
+    }
 }

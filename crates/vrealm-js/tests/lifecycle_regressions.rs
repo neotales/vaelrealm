@@ -208,6 +208,117 @@ fn replacement(name: &str, fail_create: bool) -> String {
 }
 
 #[tokio::test]
+async fn provider_type_change_refuses_plan_apply_and_destroy_and_retains_record() {
+    let mut f = Fixture::new();
+    let source = r#"realm.resource("thing", { type: "test.original", inputs: {},
+        create() { return { outputs: { id: "original" } }; },
+        read() { throw new Error("must not read changed type"); },
+        delete() { realm.telemetry.log("info", "deleted"); } });"#;
+    f.load(&source.replace(
+        "read() { throw new Error(\"must not read changed type\"); },",
+        "",
+    ))
+    .await;
+    f.apply().await;
+    let before = f.record("thing");
+    f.load(&source.replace("test.original", "test.other")).await;
+    let results = [
+        f.engine
+            .plan(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .map(|_| ()),
+        f.engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .map(|_| ()),
+        f.engine.destroy().await.map(|_| ()),
+    ];
+    for result in results {
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("type mismatch"), "{message}");
+        assert!(message.contains("restore the original type"), "{message}");
+        assert!(message.contains("vrealm state forget"), "{message}");
+    }
+    assert_eq!(f.record("thing"), before);
+    assert!(f.logs().is_empty());
+}
+
+#[tokio::test]
+async fn drift_distinguishes_local_input_edits_from_remote_observations() {
+    let mut f = Fixture::new();
+    let source = r#"realm.resource("thing", {
+        type: "test", inputs: { name: "old", token: realm.secret("fixture-secret") },
+        replaceOnChange: ["name"],
+        create() { return { outputs: { id: "remote" } }; },
+        read() { return { exists: true, outputs: { id: "remote" } }; },
+        delete() {} });"#;
+    f.load(source).await;
+    f.apply().await;
+    let before = f.record("thing");
+    for remote_changed in [false, true] {
+        let edited = source.replace("name: \"old\"", "name: \"new\"");
+        let edited = if remote_changed {
+            edited.replace(
+                "exists: true, outputs: { id: \"remote\" }",
+                "exists: true, outputs: { id: \"changed\" }",
+            )
+        } else {
+            edited
+        };
+        f.load(&edited).await;
+        let plan = f.engine.drift().await.unwrap();
+        assert!(matches!(plan.actions[0].action, PlanAction::Replace { .. }));
+        assert_eq!(plan.has_drift(), remote_changed);
+        assert_eq!(f.record("thing"), before);
+    }
+}
+
+#[tokio::test]
+async fn legacy_symbolic_identity_refuses_before_replacing_any_parent() {
+    let mut f = Fixture::new();
+    let source = r#"
+        const parent = realm.resource("parent", {
+            type: "test.parent", inputs: { revision: "one" },
+            replaceOnChange: ["revision"],
+            create({ inputs }) { return { outputs: { id: inputs.revision } }; },
+            delete() { realm.telemetry.log("info", "parent deleted"); }
+        });
+        realm.resource("child", {
+            type: "test.child", inputs: { parentId: parent.output("id"), revision: "one" },
+            replaceOnChange: ["revision"],
+            create({ inputs }) { return { outputs: { parentId: inputs.parentId } }; },
+            delete() { realm.telemetry.log("info", "child deleted"); }
+        });"#;
+    f.load(source).await;
+    f.apply().await;
+    // Simulate a document written before durable resolved inputs were introduced.
+    let mut legacy = f.record("child").unwrap();
+    legacy.as_object_mut().unwrap().remove("resolvedInputs");
+    f.backend()
+        .write_resource("test", "dev", "child", &legacy)
+        .unwrap();
+    let parent = f.record("parent");
+    f.load(&source.replace("\"one\"", "\"two\"")).await;
+    let error = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("safe last-applied resolved identity")
+    );
+    assert_eq!(f.record("parent"), parent);
+    assert_eq!(f.record("child"), Some(legacy.clone()));
+    assert!(f.logs().is_empty());
+    assert!(f.engine.destroy().await.is_err());
+    assert_eq!(f.record("parent"), parent);
+    assert_eq!(f.record("child"), Some(legacy));
+    assert!(f.logs().is_empty());
+}
+
+#[tokio::test]
 async fn replacement_deletes_old_identity_then_creates_new_identity() {
     let mut f = Fixture::new();
     f.load(&replacement("old", false)).await;

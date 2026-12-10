@@ -42,6 +42,11 @@ a positive integer when supplied.
    `LocalFsBackend`, coalesce `batchRead` calls per resource type, diff with
    `vrealm_core::diff_resource`, and mutate only what the plan permits. State is
 sealed with `FieldCipher`; unchanged ciphertext is preserved.
+The symbolic inputs remain the planning graph. Separately sealed
+`resolvedInputs` capture each resource's last-applied deletion identity, so
+parent replacement and fresh-process retries cannot redirect child deletion.
+Legacy referenced records without that identity fail closed before mutation;
+literal-only legacy inputs remain usable.
 
 Ephemeral registrations are a separate, operation-scoped registry: open before
 plan/apply/destroy hooks, close in reverse order on success or failure, never
@@ -55,6 +60,10 @@ before any versioned operation. Scope exports resolve output references;
 
 `apply` is fail-closed: a single `PlanAction::DriftError` aborts the run with
 `EngineError::DriftBlocked` before any mutation is sent.
+Ephemeral opens, preliminary reads, validation, and refused-run cleanup all keep
+read-only authority; mutation authority begins only after preflight passes.
+Stored/declared provider type mismatches refuse plan/apply/destroy before hooks.
+Plans track observed remote drift separately from local desired-input actions.
 
 ## Test
 

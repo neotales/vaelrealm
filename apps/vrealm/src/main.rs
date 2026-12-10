@@ -271,10 +271,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode> {
     fs::create_dir_all(&args.dir)?;
     ensure_private_gitignore(&args.dir)?;
-    let identity_path = resolve_identity_path(identity_override, &args.dir);
+    let custom_identity = custom_identity_path(identity_override);
+    let identity_path = custom_identity
+        .clone()
+        .unwrap_or_else(|| args.dir.join(DEFAULT_IDENTITY));
     let party = if identity_path.exists() {
         AgeParty::from_private_key(&read_private_key(&identity_path)?)?
     } else {
+        if custom_identity.is_some() {
+            return Err(io::Error::other(
+                "custom identity file must already exist; refusing to generate a private key at an unverified custom path. Omit --identity and VREALM_AGE_IDENTITY to generate the protected default",
+            ).into());
+        }
         let (party, private_key) = AgeParty::generate_with_private_key()?;
         write_identity_file(&identity_path, &party, &private_key)?;
         party
@@ -392,7 +400,27 @@ async fn drift(identity_override: &Option<PathBuf>, args: DriftArgs) -> Result<E
         body["drifted"] = Value::Bool(drifted);
         print_json(&body);
     } else {
-        print_plan_human(&args.scope, &plan);
+        let drifted_resources: Vec<_> = plan
+            .actions
+            .iter()
+            .filter(|step| step.remote_drifted)
+            .collect();
+        if drifted_resources.is_empty() {
+            println!(
+                "No changes. No remote drift in {}/{}.",
+                args.scope.project, args.scope.stage
+            );
+        } else {
+            println!(
+                "Remote drift detected in {} resource(s) in {}/{}:",
+                drifted_resources.len(),
+                args.scope.project,
+                args.scope.stage
+            );
+            for step in drifted_resources {
+                println!("  ! {}", step.fqn);
+            }
+        }
     }
     if args.exit_code && drifted {
         return Ok(ExitCode::from(2));
@@ -513,15 +541,19 @@ fn force_unlock(args: ForceUnlockArgs) -> Result<ExitCode> {
 }
 
 fn resolve_identity_path(identity_override: &Option<PathBuf>, cwd: &Path) -> PathBuf {
+    custom_identity_path(identity_override).unwrap_or_else(|| cwd.join(DEFAULT_IDENTITY))
+}
+
+fn custom_identity_path(identity_override: &Option<PathBuf>) -> Option<PathBuf> {
     if let Some(path) = identity_override {
-        return path.clone();
+        return Some(path.clone());
     }
     if let Some(value) = std::env::var_os("VREALM_AGE_IDENTITY")
         && !value.is_empty()
     {
-        return PathBuf::from(value);
+        return Some(PathBuf::from(value));
     }
-    cwd.join(DEFAULT_IDENTITY)
+    None
 }
 
 fn read_private_key(path: &Path) -> Result<String> {
@@ -630,7 +662,11 @@ fn print_plan_human(scope: &ScopeArgs, plan: &ExecutionPlan) {
         };
         println!("  {marker} {label:<10} {}{detail}", step.fqn);
     }
-    if !plan.has_drift() {
+    if plan
+        .actions
+        .iter()
+        .all(|step| matches!(step.action, PlanAction::Noop))
+    {
         println!("No changes.");
     } else {
         let summary = counts
@@ -653,6 +689,7 @@ fn plan_json(scope: &ScopeArgs, plan: &ExecutionPlan) -> Value {
                 "type": step.resource_type,
                 "action": label,
                 "fields": fields,
+                "remoteDrifted": step.remote_drifted,
             })
         })
         .collect();

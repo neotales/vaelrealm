@@ -30,15 +30,26 @@ The scope key is wrapped to one age identity. Resolution order:
 `vrealm init` generates `.vrealm/identity.age` with mode `0600` on unix when it
 is absent. The file contains an age private key; never commit it.
 `init` first creates or appends a `.vrealm/` rule in `.gitignore` without
-replacing existing rules.
+replacing existing rules. An override (`--identity` or `VREALM_AGE_IDENTITY`)
+must already exist: `init` never generates a private key at a custom path.
 
 Removing a resource declaration does not delete or forget the remote object.
 Restore its declaration to run `destroy`, or explicitly use `state forget <fqn>`
 to remove only its state/index entry (and invalidate scope exports). Failed
 delete hooks retain state for retry; destroy errors list completed deletions.
+Changing a tracked resource's provider type at the same FQN is refused by
+plan, apply, and destroy; restore its original type or explicitly forget its state.
 Replacements delete using the prior inputs/identity, then create using desired
 inputs. If creation fails, the deleted record is removed and the error identifies
 that partial outcome; retry apply to create the missing resource.
+Last-applied resolved inputs are persisted separately from the symbolic graph,
+with the same secret sealing rules. Older records without a resolved identity
+remain readable, but referenced legacy inputs block mutation/destruction rather
+than guessing their old identity from a potentially replaced parent.
+
+Drift reports observed remote differences or untracked resources, not pending
+local input edits. A local-only edit can appear as an action in drift JSON while
+`drifted` remains false and `--exit-code` returns 0.
 
 ## Exit codes
 

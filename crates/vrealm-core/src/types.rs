@@ -132,6 +132,10 @@ pub struct ResourceRecord {
     pub observed_at: String,
     /// Inputs as last applied. Secret fields are envelopes, not plaintext.
     pub inputs: Value,
+    /// Last-applied inputs with output references resolved, for deletion identity.
+    /// Secret fields use the same envelopes as `inputs`. Absent in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_inputs: Option<Value>,
     /// Outputs as last observed or returned by apply.
     pub outputs: Value,
 }
@@ -150,6 +154,7 @@ impl ResourceRecord {
             etag: String::new(),
             observed_at: observed_at_unix.to_string(),
             inputs: spec.inputs.clone(),
+            resolved_inputs: None,
             outputs: Value::Null,
         }
     }
