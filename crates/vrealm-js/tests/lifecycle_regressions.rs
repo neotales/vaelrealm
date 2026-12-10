@@ -65,6 +65,41 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn json_conversion_omits_undefined_members_without_dropping_explicit_nulls() {
+    let mut f = Fixture::new();
+    f.load(r#"realm.resource("thing", { type: "test", inputs: {
+        omitted: undefined, explicit: null,
+        nested: { omitted: undefined, explicit: null }, values: [undefined, null]
+    }, create({ inputs }) {
+        if ("omitted" in inputs || "omitted" in inputs.nested) throw new Error("undefined became null");
+        return { outputs: inputs };
+    } });"#).await;
+    f.apply().await;
+    let expected = json!({
+        "explicit": null, "nested": { "explicit": null }, "values": [null, null]
+    });
+    let record = f.record("thing").unwrap();
+    assert_eq!(record["inputs"], expected);
+    assert_eq!(record["outputs"], expected);
+}
+
+#[tokio::test]
+async fn named_export_reference_allows_nested_state_id_from_resource_outputs() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"realm.resource("thing", { type: "test", inputs: {},
+        create() { return { outputs: { "$stateId": "resource-value" } }; }
+    }); realm.export({ thing: realm.ref("thing") });"#,
+    )
+    .await;
+    f.apply().await;
+    assert_eq!(
+        f.backend().read_exports("test", "dev").unwrap(),
+        Some(json!({"thing": {"$stateId": "resource-value"}}))
+    );
+}
+
+#[tokio::test]
 async fn empty_age_apply_persists_key_before_exports_and_remains_reloadable() {
     let mut f = Fixture::new();
     f.load("realm.export({ name: 'empty' });").await;

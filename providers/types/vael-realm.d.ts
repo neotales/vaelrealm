@@ -11,7 +11,9 @@ declare module "vael:realm" {
     /** Opens once per plan/apply/destroy operation, closes in reverse order on success or failure. Never persisted. Plan opens remain read-only. */
     ephemeral<S extends Record<string, unknown>>(fqn: string, def: { open(): S | Promise<S>; close?(outputs: S): void | Promise<void> }): ResourceHandle;
     secret(value: string): SecretRef; ephemeralSecret(value: string): EphemeralSecretRef;
-    ref(fqn: string, ...path: string[]): ValueRef; export(values: Record<string, unknown>): void;
+    ref(fqn: string, ...path: string[]): ValueRef;
+    /** Named exports only: realm.export({ thing: realm.ref("thing") }). Root references and the root "$stateId" name are rejected at registration. */
+    export(values: Record<string, unknown>): void;
     /** Reads exports for project@stage; null if absent. Malformed scopes throw. */
     /** Read user exports by "project@stage" or immutable "id:<stateId>" (UUIDv7). */
     fromState(scope: string): Record<string, unknown> | null;

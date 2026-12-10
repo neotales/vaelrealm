@@ -5,13 +5,53 @@ Each provider imports host capabilities from `vael:realm` modules. Use local
 Remote distribution, transitive integrity and offline consumption are unverified;
 the CLI does not configure remote fetching. A moving `dev` branch is not a pin.
 
-Cloudflare and Proxmox have loopback protocol-mock lifecycle tests; Docker,
-Postgres and Floci AWS have real Docker-backed tests. Wave 2 **k8s, rabbitmq,
-clickhouse and aws are experimental**, not independently lifecycle-qualified.
-In particular, POST-based reads in ClickHouse and AWS SQS/Secrets Manager are
-blocked by plan's read-only HTTP policy; Kubernetes Secret outputs are not
-Git-safe; RabbitMQ read projections may drift perpetually. Do not use these
-modules with sensitive data or production services.
+See the [top providers catalog](../docs/top-providers.md) for priorities, planned
+integrations, authentication and test strategies. Implemented modules:
+
+| Provider                             | Resource surface                                                                 |
+|--------------------------------------|----------------------------------------------------------------------------------|
+| [authentik](authentik/README.md)     | application, oauth2Provider, group                                               |
+| [aws](aws/README.md)                 | s3Bucket, sqsQueue, snsTopic, iamRole, dynamoTable, ssmParameter, kmsKey, secret |
+| [azure](azure/README.md)             | blobContainer, storageQueue, keyVaultSecret                                      |
+| [azuredevops](azuredevops/README.md) | project, repository, variableGroup                                               |
+| [caddy](caddy/README.md)             | server, route, tlsPolicy                                                         |
+| [clickhouse](clickhouse/README.md)   | database, table, user                                                            |
+| [cloudflare](cloudflare/README.md)   | dnsRecord, kvNamespace, r2Bucket, workerScript, d1Database, workerdEmulator      |
+| [coredns](coredns/README.md)         | record (SkyDNS via etcd bridge)                                                  |
+| [docker](docker/README.md)           | container, network, volume (`dockerProvider`)                                    |
+| [floci](floci/README.md)             | aws, azure, gcp emulator containers                                              |
+| [gcp](gcp/README.md)                 | storageBucket, pubsubTopic, pubsubSubscription, secret                           |
+| [github](github/README.md)           | repository, branchProtection, actionsVariable, team                              |
+| [grafana](grafana/README.md)         | folder, dashboard, datasource                                                    |
+| [k8s](k8s/README.md)                 | configMap, secret, deployment, service, namespace                                |
+| [pagerduty](pagerduty/README.md)     | service, escalationPolicy                                                        |
+| [postgres](postgres/README.md)       | role, database, schema                                                           |
+| [proxmox](proxmox/README.md)         | qemuVm, lxcContainer, pool                                                       |
+| [rabbitmq](rabbitmq/README.md)       | vhost, queue, exchange, user                                                     |
+| [supabase](supabase/README.md)       | project, secret, edgeFunction (`function` alias)                                 |
+| [traefik](traefik/README.md)         | router, service, middleware; read-only inspect                                   |
+| [unifi](unifi/README.md)             | network, wlan, firewallRule                                                      |
+| [zitadel](zitadel/README.md)         | organization, project, application                                               |
+
+## Qualification and limits
+
+Cloudflare DNS/KV/R2 and Proxmox have milestone loopback protocol-mock lifecycle
+tests; Docker, Postgres and Floci AWS have real Docker-backed tests. Other
+resources remain **experimental**, even where the fast Wave 2 suite covers a
+representative loopback lifecycle. No live-vendor qualification is implied.
+
+ClickHouse SELECT reads now use GET; AWS SQS/SNS/IAM Query reads also use GET.
+AWS DynamoDB/SSM/KMS/Secrets Manager POST-only reads remain blocked by plan's
+read-only HTTP policy, and the standalone AWS provider is loopback-Floci-only.
+Kubernetes Secret inputs are sealed and outputs allow only metadata/key names;
+other metadata is not automatically secret-safe. RabbitMQ read projections may
+drift perpetually. Read each module's limits before using it with sensitive data.
+
+```sh
+# Fast in-process engine + loopback wire contracts, no daemons or cloud accounts.
+cargo test -p vrealm-js --test wave2_providers_contract
+deno check $(find providers examples -name '*.ts' -type f | sort)
+```
 
 See each provider's README and the [runnable local example](../examples/README.md). The declarations
 in `types/vael-realm.d.ts` describe host-provided interfaces for type checking.

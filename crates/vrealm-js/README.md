@@ -20,6 +20,10 @@ operations materialize them immediately before a wire send. Ordinary input strin
 provider outputs and exports are not automatically sealed. Use only trusted,
 single-writer, disposable fixtures without sensitive outputs.
 
+JSON conversion omits undefined object members (including optional HTTP
+options), while preserving explicit nulls and null array slots. This matches
+`JSON.stringify` semantics; older builds serialized undefined members as null.
+
 Rust enforces the execution phase: load denies HTTP/Docker/SQL transport;
 plan/drift (including apply's preliminary reads) deny mutations. SQL queries run
 in PostgreSQL read-only transactions. Apply and destroy explicitly enable mutations.
@@ -58,6 +62,9 @@ depend on persistent resources; supply connection configuration explicitly.
 
 Docker connections negotiate `min(client, daemon)` via unversioned `/version`
 before any versioned operation. Scope exports resolve output references;
+exports must be named objects such as `realm.export({ thing: realm.ref("thing") })`.
+Root references and the reserved root `$stateId` export name fail at registration,
+before any resource hooks or writes.
 `fromState("project@stage")` selects exactly that scope and returns null if absent.
 `fromState("id:<stateId>")` scans immutable UUIDv7 scope IDs; duplicate IDs fail
 closed, absent IDs return null, and reserved export metadata is not exposed.

@@ -42,10 +42,13 @@ entry kinds and unlocking variable names, never credential values or server
 error bodies. A direct secret takes precedence over its `_FILE` alternative;
 file values have trailing CR/LF removed. Relative provider files are resolved
 against the state root.
-For creation, any partially supplied provider configuration is an error, not
-permission to fall back to age (including empty values or an incomplete cloud
-key/token/credential pair). Re-init resolves the existing keyring directly and
-does not bootstrap or require an unrelated age identity.
+For creation, explicit selection validates only the chosen provider. During
+discovery, any partially supplied Vaelrealm-specific provider configuration is
+an error, not permission to fall back to age (including empty values or an
+incomplete cloud key/token/credential pair). Only `VREALM_AWS_KMS_KEY_ID` signals
+AWS KMS creation intent; ambient `AWS_REGION`, credentials, or endpoint settings
+alone do not select or veto a provider. Re-init resolves the existing keyring
+directly and does not bootstrap or require an unrelated age identity.
 
 Password envelopes use Argon2id v19 (19,456 KiB, 2 passes, parallelism 1, random
 16-byte salt), then XChaCha20-Poly1305 with a fresh 24-byte nonce. Parameters are
@@ -69,6 +72,14 @@ AWS encryption context is public and can appear in CloudTrail.
 AWS envelopes persist the concrete key ARN returned by Encrypt. Decrypt uses
 that persisted ARN, not the currently configured alias, so alias reassignment
 does not strand the original DEK while the original key remains accessible.
+Legacy v1 entries may instead store `alias/...` or an alias ARN in `key_id`.
+For those entries only, set `VREALM_AWS_KMS_KEY_ID` to the original concrete key
+ARN to recover after an alias move (with the original region and permissions).
+Successful decrypt does not edit the keyring. To persist a pin, keep that
+configuration and run `vrealm key add aws-kms`; it adds an envelope for the same
+DEK using Encrypt's concrete ARN without rewriting resource files. Verify with
+`vrealm key list` and a fresh unlock before retiring any recovery configuration.
+Stored concrete ARNs remain authoritative even if a different ARN is configured.
 
 An absent JSON keyring falls back to `scope.key.age`, with the original raw
 32-byte age payload fully supported. An invalid JSON keyring never downgrades
@@ -90,6 +101,10 @@ IDs must use both UUID version 7 and the RFC 4122 variant. Legacy exports using
 the reserved `$stateId` name must be renamed before migration; init and key-add
 validate this before any metadata/keyring write. Module registration also
 rejects that name before plan/apply can run resource hooks.
+Exports must be a named object, not a root reference: use
+`realm.export({ thing: realm.ref("thing") })`, not
+`realm.export(realm.ref("thing"))`. Registration rejects invalid roots before
+hooks or resource writes; nested output objects may contain their own `$stateId`.
 `realm.fromState("id:<stateId>")` resolves those clean exports just as
 `realm.fromState("project@stage")` does.
 

@@ -65,6 +65,12 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
                     "export name \"$stateId\" is reserved for scope identity",
                 ));
             }
+            if value.as_object().is_none_or(|map| map.contains_key("$vaelRef")) {
+                return Err(HostError::with_code(
+                    "EXPORT_INVALID",
+                    "realm.export requires a named export object with references nested under user keys; use realm.export({ thing: realm.ref(\"thing\") })",
+                ));
+            }
             *export_state.exports.lock().expect("exports poisoned") = value;
             Ok(HostValue::Undefined)
         })

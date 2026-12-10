@@ -3,7 +3,9 @@
 use serde_json::{Map, Number, Value};
 use vaeljs_lite_core::HostValue;
 
-/// Converts a host value to JSON. Functions cannot be represented.
+/// Converts a host value to JSON. Undefined object members are omitted, as in
+/// JSON.stringify; explicit nulls and undefined array elements remain null.
+/// Functions cannot be represented.
 pub(crate) fn host_to_json(value: &HostValue) -> Result<Value, String> {
     match value {
         HostValue::Undefined | HostValue::Null => Ok(Value::Null),
@@ -30,6 +32,9 @@ pub(crate) fn host_to_json(value: &HostValue) -> Result<Value, String> {
         HostValue::Object(map) => {
             let mut out = Map::new();
             for (key, child) in map {
+                if matches!(child, HostValue::Undefined) {
+                    continue;
+                }
                 out.insert(key.clone(), host_to_json(child)?);
             }
             Ok(Value::Object(out))

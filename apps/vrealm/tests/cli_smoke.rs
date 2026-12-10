@@ -703,6 +703,76 @@ fn init_refuses_lost_keyring_with_metadata_or_exports_even_without_resources() {
 }
 
 #[test]
+fn explicit_password_init_ignores_ambient_aws_and_unselected_provider_configuration() {
+    for (args, extra) in [
+        (vec!["init", "--key-provider", "password"], vec![]),
+        (
+            vec!["init", "--key-provider", "password"],
+            vec![("VREALM_KEY_PROVIDER", "gcp-kms")],
+        ),
+        (
+            vec!["init"],
+            vec![
+                ("VREALM_KEY_PROVIDER", "password"),
+                ("VREALM_AWS_KMS_KEY_ID", "alias/unselected"),
+                ("VREALM_GCP_KMS_KEY_NAME", "unselected"),
+                ("VREALM_AZURE_KV_TOKEN", "unselected"),
+                ("VREALM_AGE_IDENTITY", "unselected.age"),
+            ],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("VREALM_KEY_PASSWORD", "synthetic passphrase"),
+            ("AWS_REGION", "us-east-1"),
+        ];
+        env.extend(extra);
+        let output = isolated(root.path(), &args, &env);
+        assert_success(&output);
+        assert!(!root.path().join(".vrealm/identity.age").exists());
+        let ring: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.path().join("state/default/default/scope.keys.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ring["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(ring["entries"][0]["provider"], "password");
+    }
+}
+
+#[test]
+fn root_export_reference_refuses_registration_before_hooks_or_state_writes() {
+    for command in ["plan", "apply"] {
+        let root = tempfile::tempdir().unwrap();
+        assert_success(&isolated(root.path(), &["init"], &[]));
+        let scope = root.path().join("state/default/default");
+        let names = ["scope.meta.json", "scope.keys.json", "exports.json"];
+        let before = names.map(|name| fs::read(scope.join(name)).unwrap());
+        fs::write(
+            root.path().join("vrealm.ts"),
+            r#"import { realm } from "vael:realm";
+            realm.resource("thing", { type: "test", inputs: {},
+                create() { throw new Error("create hook must not run"); },
+                read() { throw new Error("read hook must not run"); } });
+            realm.export(realm.ref("thing"));"#,
+        )
+        .unwrap();
+        let output = isolated(root.path(), &[command], &[]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("realm.export({ thing: realm.ref(\"thing\") })"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!stderr(&output).contains("hook must not run"));
+        assert!(!scope.join("resources").exists());
+        assert_eq!(
+            names.map(|name| fs::read(scope.join(name)).unwrap()),
+            before
+        );
+    }
+}
+
+#[test]
 fn password_reinit_ignores_unrelated_missing_age_identity() {
     let root = tempfile::tempdir().unwrap();
     let password = [("VREALM_KEY_PASSWORD", "synthetic passphrase")];

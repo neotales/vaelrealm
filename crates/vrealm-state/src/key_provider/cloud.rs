@@ -270,9 +270,18 @@ pub(super) async fn unwrap(
 ) -> Result<ScopeDek, StateError> {
     let plain = match provider.kind {
         KeyProviderKind::AwsKms => {
-            // The configured ID may be a repointed alias. The wrapping ARN in
-            // the envelope is authoritative; IAM still controls access to it.
-            let key = saved(entry, "key_id")?;
+            // Pinned ARNs stay authoritative. The previous v1 writer stored
+            // mutable aliases: allow an explicit concrete ARN to recover those
+            // entries after reassignment, without overriding a pinned entry.
+            let stored = saved(entry, "key_id")?;
+            let key = if stored.starts_with("alias/") || stored.contains(":alias/") {
+                provider
+                    .optional("VREALM_AWS_KMS_KEY_ID")
+                    .filter(|key| concrete_aws_key_arn(key))
+                    .unwrap_or(stored)
+            } else {
+                stored
+            };
             if saved(entry, "region")? != provider.optional("AWS_REGION").unwrap_or("us-east-1") {
                 return Err(StateError::KeyProvider(
                     "AWS region differs from the wrapped entry",

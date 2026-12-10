@@ -49,7 +49,6 @@ fn creation_rejects_partial_provider_configuration_instead_of_age_fallback() {
         (vec![("VREALM_AZURE_KV_TOKEN", "fixture")], "azure-kv"),
         (vec![("VREALM_AZURE_KV_ALG", "A256KW")], "azure-kv"),
         (vec![("VREALM_AWS_KMS_KEY_ID", "alias/fixture")], "aws-kms"),
-        (vec![("AWS_ACCESS_KEY_ID", "fixture")], "aws-kms"),
         (
             vec![
                 ("VREALM_AWS_KMS_KEY_ID", "alias/fixture"),
@@ -62,7 +61,7 @@ fn creation_rejects_partial_provider_configuration_instead_of_age_fallback() {
         (vec![("VREALM_KEY_GCM_FILE", "")], "gcm"),
         (vec![("VREALM_AGE_RECIPIENTS", "")], "age"),
     ] {
-        for explicit in [None, Some(KeyProviderKind::Age)] {
+        for explicit in [None, Some(provider.parse().unwrap())] {
             let mut env = environment(&pairs);
             if let Some(kind) = explicit {
                 env = env.with_provider(kind);
@@ -86,6 +85,46 @@ fn creation_rejects_partial_provider_configuration_instead_of_age_fallback() {
         .creation_provider()
         .unwrap(),
         KeyProviderKind::AwsKms
+    );
+}
+
+#[test]
+fn creation_discovery_ignores_generic_aws_configuration_and_explicit_choices_win() {
+    for pairs in [
+        vec![("AWS_REGION", "us-east-1")],
+        vec![("AWS_ACCESS_KEY_ID", "fixture")],
+        vec![
+            ("AWS_ENDPOINT_URL", "not-a-url"),
+            ("AWS_SECRET_ACCESS_KEY", "fixture"),
+            ("AWS_SESSION_TOKEN", "fixture"),
+        ],
+    ] {
+        assert_eq!(
+            environment(&pairs).creation_provider().unwrap(),
+            KeyProviderKind::Age
+        );
+    }
+    let unrelated = environment(&[
+        ("VREALM_AWS_KMS_KEY_ID", "alias/incomplete"),
+        ("VREALM_AZURE_KV_TOKEN", "incomplete"),
+        ("VREALM_GCP_KMS_KEY_NAME", "incomplete"),
+        ("VREALM_KEY_PASSWORD", "synthetic passphrase"),
+    ]);
+    assert!(unrelated.creation_provider().is_err());
+    assert_eq!(
+        unrelated
+            .clone()
+            .with_provider(KeyProviderKind::Password)
+            .creation_provider()
+            .unwrap(),
+        KeyProviderKind::Password
+    );
+    assert_eq!(
+        unrelated
+            .with_provider(KeyProviderKind::Age)
+            .creation_provider()
+            .unwrap(),
+        KeyProviderKind::Age
     );
 }
 
@@ -505,7 +544,14 @@ fn mock_reply(
                 assert_eq!(headers["x-amz-security-token"], "fixture-session");
                 assert_eq!(headers["x-amz-date"].len(), 16);
             }
-            assert!([AWS_KEY_ARN, "alias/fixture"].contains(&body["KeyId"].as_str().unwrap()));
+            assert!(
+                [
+                    AWS_KEY_ARN,
+                    "alias/fixture",
+                    "arn:aws:kms:us-east-1:000000000000:alias/fixture"
+                ]
+                .contains(&body["KeyId"].as_str().unwrap())
+            );
             let enc = headers["x-amz-target"] == "TrentService.Encrypt";
             assert!(enc || headers["x-amz-target"] == "TrentService.Decrypt");
             (
@@ -550,8 +596,11 @@ fn mock_reply(
         STANDARD.decode(input).unwrap()
     };
     // Repointing an alias changes the selected key, but the old ARN stays enabled.
-    let repointed =
-        kind == KeyProviderKind::AwsKms && alias_moved && body["KeyId"] == "alias/fixture";
+    let repointed = kind == KeyProviderKind::AwsKms
+        && alias_moved
+        && body["KeyId"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("alias/") || key.contains(":alias/"));
     let cipher = XChaCha20Poly1305::new_from_slice(&[if repointed { 5 } else { 3 }; 32]).unwrap();
     let payload = Payload {
         msg: &bytes,
@@ -580,6 +629,54 @@ fn mock_reply(
 }
 
 const AWS_KEY_ARN: &str = "arn:aws:kms:us-east-1:000000000000:key/original-fixture";
+
+#[tokio::test]
+async fn aws_legacy_alias_entries_recover_with_explicit_concrete_arn() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = mock(KeyProviderKind::AwsKms, false).await;
+    let env = cloud_env(KeyProviderKind::AwsKms, &mock.endpoint, false, "");
+    let provider = KeyProvider::new(KeyProviderKind::AwsKms, &env, root.path(), None).unwrap();
+    let dek = ScopeDek::generate().unwrap();
+    let pinned = provider.wrap(&context(), &dek).await.unwrap();
+    for alias in [
+        "alias/fixture",
+        "arn:aws:kms:us-east-1:000000000000:alias/fixture",
+    ] {
+        mock.alias_moved.store(false, Ordering::SeqCst);
+        // The previous v1 writer saved the requested alias rather than Encrypt's ARN.
+        let mut legacy = pinned.clone();
+        legacy.metadata.insert("key_id".into(), alias.into());
+        assert_eq!(
+            provider
+                .unwrap(&context(), &legacy)
+                .await
+                .unwrap()
+                .as_bytes(),
+            dek.as_bytes()
+        );
+        mock.alias_moved.store(true, Ordering::SeqCst);
+        assert!(provider.unwrap(&context(), &legacy).await.is_err());
+        let recovery = environment(&[
+            ("VREALM_AWS_KMS_KEY_ID", AWS_KEY_ARN),
+            ("AWS_ENDPOINT_URL", &mock.endpoint),
+        ]);
+        let recovery =
+            KeyProvider::new(KeyProviderKind::AwsKms, &recovery, root.path(), None).unwrap();
+        let recovered = recovery.unwrap(&context(), &legacy).await.unwrap();
+        assert_eq!(recovered.as_bytes(), dek.as_bytes());
+        // Rewrapping the same DEK persists the pin without rotating field keys.
+        let repaired = recovery.wrap(&context(), &recovered).await.unwrap();
+        assert_eq!(repaired.metadata["key_id"], AWS_KEY_ARN);
+        assert_eq!(
+            provider
+                .unwrap(&context(), &repaired)
+                .await
+                .unwrap()
+                .as_bytes(),
+            dek.as_bytes()
+        );
+    }
+}
 
 #[tokio::test]
 async fn aws_pins_concrete_arn_and_decrypts_after_alias_moves() {
@@ -613,7 +710,25 @@ async fn aws_pins_concrete_arn_and_decrypts_after_alias_moves() {
             .as_bytes(),
         dek.as_bytes()
     );
-    assert_eq!(mock.count.load(Ordering::SeqCst), 3);
+    let unrelated = environment(&[
+        (
+            "VREALM_AWS_KMS_KEY_ID",
+            "arn:aws:kms:us-east-1:000000000000:key/other-fixture",
+        ),
+        ("AWS_ENDPOINT_URL", &mock.endpoint),
+    ]);
+    let unrelated =
+        KeyProvider::new(KeyProviderKind::AwsKms, &unrelated, root.path(), None).unwrap();
+    assert_eq!(
+        unrelated
+            .unwrap(&context(), &entry)
+            .await
+            .unwrap()
+            .as_bytes(),
+        dek.as_bytes(),
+        "an explicit different ARN must not override an already pinned entry"
+    );
+    assert_eq!(mock.count.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]

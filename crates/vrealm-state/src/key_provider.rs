@@ -281,23 +281,20 @@ impl ProviderEnvironment {
     }
 
     /// For new scopes only: explicit selection, then discovery order, then age.
-    /// Any requested but incomplete provider configuration fails closed, even
-    /// when another provider could otherwise be selected.
+    /// Explicit selection validates only that provider. During discovery, any
+    /// requested but incomplete Vaelrealm provider configuration fails closed;
+    /// generic AWS environment variables alone are not KMS creation intent.
     pub fn creation_provider(&self) -> Result<KeyProviderKind, StateError> {
         let explicit = self.explicit_provider()?;
         for kind in ORDER {
+            if explicit.is_some_and(|selected| selected != kind) {
+                continue;
+            }
             let names: &[&str] = match kind {
                 KeyProviderKind::Age => &["VREALM_AGE_IDENTITY", "VREALM_AGE_RECIPIENTS"],
                 KeyProviderKind::Password => &["VREALM_KEY_PASSWORD", "VREALM_KEY_PASSWORD_FILE"],
                 KeyProviderKind::Gcm => &["VREALM_KEY_GCM", "VREALM_KEY_GCM_FILE"],
-                KeyProviderKind::AwsKms => &[
-                    "VREALM_AWS_KMS_KEY_ID",
-                    "AWS_REGION",
-                    "AWS_ENDPOINT_URL",
-                    "AWS_ACCESS_KEY_ID",
-                    "AWS_SECRET_ACCESS_KEY",
-                    "AWS_SESSION_TOKEN",
-                ],
+                KeyProviderKind::AwsKms => &["VREALM_AWS_KMS_KEY_ID"],
                 KeyProviderKind::AzureKv => &[
                     "VREALM_AZURE_KV_KEY_URL",
                     "VREALM_AZURE_KV_TOKEN",
