@@ -29,11 +29,17 @@ a literal parent name does not establish a graph edge.
 | `kmsKeyRing` | `location`, `retainOnDelete: true` | `/v1/projects/{project}/locations/{location}/keyRings` | none |
 | `kmsCryptoKey` | `location`, `keyRing`, `retainOnDelete: true`, `purpose?`, `labels?` | key ring `/cryptoKeys` | labels |
 | `serviceAccount` | `displayName?`, `description?` | `/v1/projects/{project}/serviceAccounts` | display name, description |
+| `iamRole` | `title`, `includedPermissions`, `description?`, `stage?` | `/v1/projects/{project}/roles` | title, permissions, description, stage |
+| `serviceAccountKey` | `serviceAccount` (email) | account `/keys` | none; changing local `name` rotates |
+| `cloudRunService` | `location`, `template`, `description?`, `labels?` | `/v2/projects/{project}/locations/{location}/services` | template, description, labels |
+| `cloudFunction` | `location`, `buildConfig`, `description?`, `labels?` | `/v2/projects/{project}/locations/{location}/functions` | description, labels |
+| `gkeCluster` | `location`, `initialNodeCount`, `network?`, `description?`, `resourceLabels?` | `/v1/projects/{project}/locations/{location}/clusters` | resource labels |
 | `bigQueryDataset` | `location?`, `description?`, `labels?` | `/bigquery/v2/projects/{project}/datasets` | description, labels |
 | `bigQueryTable` | `dataset`, `schema`, `description?` | dataset `/tables` | description |
 | `schedulerJob` | `location`, `schedule`, `pubsubTarget`, `timeZone?`, `description?` | `/v1/projects/{project}/locations/{location}/jobs` | schedule, target, time zone, description |
 | `tasksQueue` | `location`, `maxDispatchesPerSecond?`, `maxConcurrentDispatches?` | `/v2/projects/{project}/locations/{location}/queues` | supplied dispatch limits |
 | `dnsZone` | `dnsName` (trailing dot), `description` | `/dns/v1/projects/{project}/managedZones` | description |
+| `dnsRecordSet` | `managedZone`, `type`, `ttl`, `rrdatas` | zone `/rrsets/{name}/{type}` | TTL, record data |
 | `project` | `displayName`, `labels?`, `apiVersion?` | `/v3/projects` (default) or `/v1/projects` | display name, labels |
 
 Identity, location, subscription topic, DNS name and table schema changes replace
@@ -42,6 +48,33 @@ Bucket deletion fails when nonempty; dataset deletion refuses tables; zone delet
 refuses custom record sets. Queue deletion removes pending tasks. `secret` manages
 only metadata and automatic replication, never versions or payloads, but deletion
 also deletes versions. Service accounts do not manage keys or IAM policies.
+Use `serviceAccountKey` explicitly for keys; include the account in `dependsOn`.
+It persists **only the server-generated key name**, never private/public key
+material, algorithm responses, or credential files. The returned private material
+is irretrievably discarded; this is an identity/rotation adapter, **not credential
+provisioning**. Changing its local `name` replaces the remote key. Out-of-band
+deletion recreates a key with a new identity. Destroy revokes the key.
+
+Custom roles do not create IAM bindings. Role deletion is soft deletion; IDs are
+temporarily reserved by Google and Floci. Mutable drift can be autofixed, but
+out-of-band role deletion requires explicit undelete/recovery before reapply;
+the provider reports the API failure, not success.
+
+Cloud Run manages a container template (`containers` with `image`, optional
+`args`/`command`, optional template `serviceAccount`). Functions manages
+`buildConfig` (`runtime`, `entryPoint`, `source.storageSource` with bucket/object
+and optional generation); source changes replace the function. It does not
+upload source or grant build/runtime permissions. GKE owns cluster metadata and
+labels, never kubeconfig, master authentication, or certificates. Node count,
+network and description changes replace the cluster, deleting its node pools.
+All regional resource location changes replace. Serverless/GKE operations are
+checked for failure and polled at most 60 times; exhaustion fails without
+pretending rollback. Production operation timing/workload execution is unqualified.
+For loopback Floci, GKE explicitly uses its `/container/v1` route prefix;
+production and HTTPS custom endpoints use canonical `/v1` paths.
+
+DNS records require trailing-dot names and explicit zone dependencies. Destroy
+records before zones. DNS REST is still unavailable in the tested latest image.
 Scheduler supports Pub/Sub targets only; target `data` is base64, not a secret.
 Use a fully qualified topic name for scheduler targets.
 
@@ -100,6 +133,7 @@ Run the non-skipping integration test (requires Docker and registry access):
 
 ```sh
 cargo test -p vrealm-js --test floci_gcp_live_e2e -- --nocapture
+TMPDIR="$PWD/target/tmp" cargo test -p vrealm-js --test floci_gcp_w2_live_e2e -- --nocapture
 ```
 
 It pulls `floci/floci-gcp:0.13.0` (falls back to `latest` only if pulling fails),
@@ -117,6 +151,25 @@ so full label-map ownership (including removal of remotely added keys) is tested
 Outputs contain stable resource identities and explicitly managed fields, not
 complete API responses. Volatile timestamps, operation type tags and unmanaged
 defaults are deliberately excluded from drift comparison.
+
+The wave 2 target includes the complete baseline test above, plus a second
+scoped container pulled from `latest` (verified **0.14.0**, digest
+`sha256:30ebee6fd89537e7be300a2d0111549c6c8a8bae5a3284ec95397db700d1f760`).
+It qualifies custom roles, service-account keys, Cloud Run, Functions and GKE
+through plan/create/no-op/change/drift/autofix/destroy, and missing-object recovery
+for deletable new resources except soft-deleted roles. Keys use rotation and
+out-of-band deletion rather than a nonexistent update API; persisted outputs
+are asserted to contain only `name`.
+
+The fixture explicitly enables `FLOCI_GCP_SERVICES_GKE_MOCK=true` and
+`FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true`: these are native emulator metadata
+backends, not a test HTTP stub. Without them Floci attempts nested Docker/k3s
+and a socket-less fixture fails operations. No Docker socket is mounted, no
+workload image is pulled, and no Kubernetes control plane or function code is
+executed. Functions accepts storage-source metadata without validating a source
+archive; this is not build/deployment qualification. Both DNS zone and record
+POSTs on latest are explicitly asserted to return the known GCS XML catch-all
+400 (`uploadId is required`); **latest has not fixed the DNS REST route**.
 
 All reads use GET and work in plan/drift. HTTPS custom origins require a token;
 unauthenticated HTTP is limited to exact loopback hosts. Timeouts may leave remote

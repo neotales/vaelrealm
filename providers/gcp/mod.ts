@@ -2,19 +2,26 @@ import { storageBucket } from "./storage.ts";
 import { pubsubTopic, pubsubSubscription } from "./pubsub.ts";
 import { secret } from "./secretmanager.ts";
 import { kmsKeyRing, kmsCryptoKey } from "./kms.ts";
-import { serviceAccount } from "./iam.ts";
+import { serviceAccount, iamRole, serviceAccountKey } from "./iam.ts";
+import { cloudRunService } from "./cloudrun.ts";
+import { cloudFunction } from "./functions.ts";
+import { gkeCluster } from "./gke.ts";
 import { bigQueryDataset, bigQueryTable } from "./bigquery.ts";
 import { schedulerJob } from "./scheduler.ts";
 import { tasksQueue } from "./tasks.ts";
-import { dnsZone } from "./dns.ts";
+import { dnsZone, dnsRecordSet } from "./dns.ts";
 import { project } from "./resourcemanager.ts";
 export { kmsKeyRing, kmsCryptoKey, serviceAccount, bigQueryDataset, bigQueryTable, schedulerJob, tasksQueue, dnsZone, project };
 export type { KmsKeyRingProps, KmsCryptoKeyProps } from "./kms.ts";
-export type { ServiceAccountProps } from "./iam.ts";
+export { iamRole, serviceAccountKey, cloudRunService, cloudFunction, gkeCluster, dnsRecordSet };
+export type { ServiceAccountProps, IamRoleProps, ServiceAccountKeyProps } from "./iam.ts";
+export type { CloudRunServiceProps } from "./cloudrun.ts";
+export type { CloudFunctionProps } from "./functions.ts";
+export type { GkeClusterProps } from "./gke.ts";
 export type { BigQueryDatasetProps, BigQueryTableProps, BigQueryField } from "./bigquery.ts";
 export type { SchedulerJobProps } from "./scheduler.ts";
 export type { TasksQueueProps } from "./tasks.ts";
-export type { DnsZoneProps } from "./dns.ts";
+export type { DnsZoneProps, DnsRecordSetProps } from "./dns.ts";
 export type { ProjectProps } from "./resourcemanager.ts";
 export { storageBucket, pubsubTopic, pubsubSubscription, secret };
 /**
@@ -33,13 +40,25 @@ export type { PubsubTopicProps, PubsubSubscriptionProps } from "./pubsub.ts";
 export type { SecretProps } from "./secretmanager.ts";
 /**
  * GCP desired-state factories; production uses HTTPS and a SecretRef access token.
- * Floci 0.13.0 qualifies 11 resources, not tasksQueue/dnsZone REST lifecycles.
+ * Floci qualifies 16 resource metadata lifecycles; Tasks/DNS REST remain unavailable.
  * Registration is deferred; timeouts can leave remote changes.
  * @example
  * import { gcp, flociConfig } from "./providers/gcp/mod.ts";
  * const bucket = gcp.storageBucket("demo.bucket", { ...flociConfig("demo-project"), name: "demo-data" });
  */
 export const gcp = {
+  /** Project custom role metadata; does not grant bindings. */
+  iamRole,
+  /** Generated key identity only; private key data is discarded, never persisted. */
+  serviceAccountKey,
+  /** Cloud Run v2 service metadata and container template. */
+  cloudRunService,
+  /** Functions v2 metadata and storage build source. */
+  cloudFunction,
+  /** GKE cluster labels; node count, network and description changes replace it. */
+  gkeCluster,
+  /** DNS record name/type set; dependsOn should include its zone. */
+  dnsRecordSet,
   /**
    * Owns bucket metadata; location changes replace and nonempty deletion fails.
    * @param fqn Unique realm resource identity.
