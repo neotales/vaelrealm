@@ -12,7 +12,7 @@ readme = "README.md"
 [dependencies]
 vrealm-core = { path = "../vrealm-core" }
 vrealm-state = { path = "../vrealm-state" }
-vaeljs-lite-core = { version = "0.0.0-alpha.12", features = [
+vaeljs-lite-core = { version = "0.0.0-alpha.13", features = [
     "tokio-reactor",
     "typescript",
     "remote",
