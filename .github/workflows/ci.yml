@@ -1,0 +1,64 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  ts-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb # v2.0.3
+        with:
+          deno-version: v2.9.8
+      - name: Type-check providers and examples
+        run: deno check $(find providers examples -name '*.ts' -type f | sort)
+
+  rust-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Hosted runners do not contain sibling checkouts. Fail visibly until the
+      # manifests use published dependencies or reproducibly pinned checkouts.
+      - name: Check path dependency availability
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, tomllib
+          missing = []
+          def visit(value, base):
+              if isinstance(value, dict):
+                  if isinstance(value.get('path'), str):
+                      path = (base / value['path']).resolve()
+                      # Binary target paths are files, not dependency directories.
+                      if not path.exists():
+                          missing.append(str(path))
+                  for child in value.values():
+                      visit(child, base)
+              elif isinstance(value, list):
+                  for child in value:
+                      visit(child, base)
+          for manifest in pathlib.Path('.').rglob('Cargo.toml'):
+              with manifest.open('rb') as file:
+                  visit(tomllib.load(file), manifest.parent)
+          if missing:
+              print('::error::Missing Cargo paths: ' + ', '.join(sorted(set(missing))))
+              sys.exit(1)
+          PY
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+      - name: Format
+        run: cargo +1.100.0 fmt --all -- --check
+      - name: Clippy
+        run: cargo +1.100.0 clippy --workspace --all-targets -- -D warnings
+      # Docker-backed tests run on the hosted runner; a missing daemon fails
+      # rather than silently presenting an incomplete suite as green.
+      - name: Test
+        run: cargo +1.100.0 test --workspace --lib --tests
