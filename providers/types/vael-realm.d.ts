@@ -1,0 +1,44 @@
+declare module "vael:realm" {
+  export interface SecretRef { readonly $vaelSecret: string }
+  export interface EphemeralSecretRef { readonly $vaelEphemeralSecret: string }
+  export interface ValueRef { readonly $vaelRef: string; readonly path: string[] }
+  export type DriftPolicy = "autofix" | "error" | "observe" | "recreate" | { ignoreFields: string[] };
+  export interface ResourceContext<I = Record<string, unknown>, S = Record<string, unknown>> { fqn: string; type: string; inputs: I; state: S | null; etag?: string }
+  export interface ReadResult<I = Record<string, unknown>, S = Record<string, unknown>> { exists: boolean; unchanged?: boolean; outputs?: S; observedInputs?: Partial<I>; etag?: string }
+  export interface ResourceHandle { fqn: string; output(key: string): ValueRef }
+  export const realm: {
+    resource<I, S>(fqn: string, def: { type: string; inputs: I; dependsOn?: string[]; aliases?: string[]; replaceOnChange?: string[]; driftPolicy?: DriftPolicy; refreshTtlSecs?: number; create(ctx: ResourceContext<I, S>): Promise<{ outputs: S; etag?: string }>; read(ctx: ResourceContext<I, S>): Promise<ReadResult<I, S>>; update?(ctx: ResourceContext<I, S>): Promise<{ outputs: S; etag?: string }>; delete(ctx: ResourceContext<I, S>): Promise<void>; batchRead?(items: Array<{ fqn: string; inputs: I; state: S | null; etag?: string }>): Promise<Record<string, ReadResult<I, S>>> }): ResourceHandle;
+    ephemeral(fqn: string, def: { open(): Promise<Record<string, unknown>>; close?(outputs: Record<string, unknown>): Promise<void> }): void;
+    secret(value: string): SecretRef; ephemeralSecret(value: string): EphemeralSecretRef;
+    ref(fqn: string, ...path: string[]): ValueRef; export(values: Record<string, unknown>): void;
+    fromState(scope: string): Record<string, unknown>;
+    telemetry: { span<T>(name: string, attrs: Record<string, string>, fn: () => Promise<T> | T): Promise<T>; counter(name: string, value: number, attrs?: Record<string, string>): void; histogram(name: string, value: number, attrs?: Record<string, string>): void; log(level: "debug" | "info" | "warn" | "error", message: string, attrs?: Record<string, string>): void };
+  };
+}
+declare module "vael:realm/http" {
+  import type { SecretRef } from "vael:realm";
+  export interface HttpRequestOptions { method?: string; url?: string; headers?: Record<string, string | SecretRef>; json?: unknown; body?: string; ifNoneMatch?: string; timeoutMs?: number; maxRetries?: number; insecureSkipVerify?: boolean; auth?: { type: "bearer"; token: string | SecretRef } | { type: "pveApiToken"; tokenId: string; secret: string | SecretRef } | { type: "basic"; username: string; password: string | SecretRef } }
+  export interface HttpResponse { status: number; ok: boolean; notModified: boolean; headers: Record<string, string>; etag?: string; text: string; json: unknown }
+  export const http: { request(opts: HttpRequestOptions): Promise<HttpResponse>; get(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; post(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; put(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; patch(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>; del(url: string, opts?: HttpRequestOptions): Promise<HttpResponse> };
+}
+declare module "vael:realm/docker" {
+  import type { SecretRef } from "vael:realm";
+  export const docker: {
+    listContainers(opts?: { host?: string; all?: boolean }): Promise<Array<Record<string, unknown>>>;
+    inspectContainer(idOrName: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>;
+    createContainer(spec: { host?: string; name: string; image: string; cmd?: string[]; env?: Record<string, string | SecretRef>; labels?: Record<string, string>; ports?: Record<string, number>; network?: string; mounts?: Array<{ source: string; target: string; readOnly?: boolean }> }): Promise<{ id: string }>;
+    startContainer(idOrName: string, opts?: { host?: string }): Promise<void>; stopContainer(idOrName: string, opts?: { host?: string; timeoutSecs?: number }): Promise<void>; removeContainer(idOrName: string, opts?: { host?: string; force?: boolean }): Promise<void>;
+    listNetworks(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; createNetwork(spec: { host?: string; name: string; driver?: string; labels?: Record<string, string> }): Promise<{ id: string }>; removeNetwork(idOrName: string, opts?: { host?: string }): Promise<void>;
+    listVolumes(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; inspectVolume(name: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>; createVolume(spec: { host?: string; name: string; driver?: string; labels?: Record<string, string> }): Promise<{ name: string }>; removeVolume(name: string, opts?: { host?: string; force?: boolean }): Promise<void>;
+    pullImage(image: string, opts?: { host?: string }): Promise<void>;
+  };
+}
+declare module "vael:realm/sql" {
+  import type { SecretRef } from "vael:realm";
+  export interface PgConnOpts { host: string; port?: number; user: string; password: string | SecretRef; database: string; allowLoopbackPlaintext?: boolean }
+  export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }> };
+}
+declare module "vael:realm/vault" {
+  import type { SecretRef } from "vael:realm";
+  export const vault: { getUri(uri: string): Promise<SecretRef>; fromEnv(varName: string): SecretRef; awsFromEnv(): Promise<{ accessKeyId: SecretRef; secretAccessKey: SecretRef; sessionToken?: SecretRef; region?: string }>; azureFromEnv(): Promise<{ token: SecretRef }> };
+}
