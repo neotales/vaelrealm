@@ -6,7 +6,7 @@ Remote distribution, transitive integrity and offline consumption are unverified
 the CLI does not configure remote fetching. A moving `dev` branch is not a pin.
 
 See the [top providers catalog](../docs/top-providers.md) for priorities, planned
-integrations, authentication and test strategies. All 37 implemented modules
+integrations, authentication and test strategies. All 38 implemented modules
 (including the SQL Server and runner providers):
 
 | Provider                             | Resource surface                                                                                                                              |
@@ -36,6 +36,7 @@ integrations, authentication and test strategies. All 37 implemented modules
 | [postgres](postgres/README.md)       | role, database, schema                                                                                                                        |
 | [proxmox](proxmox/README.md)         | qemuVm, lxcContainer, pool                                                                                                                    |
 | [rabbitmq](rabbitmq/README.md)       | vhost, queue, exchange, user                                                                                                                  |
+| [rivet](rivet/README.md)             | namespace, pool, actor (Engine 2.3.31)                                                                                                         |
 | [runner](runner/README.md)           | localExec, sshExec (`runnerProvider`)                                                                                                         |
 | [sentry](sentry/README.md)           | project, team                                                                                                                                 |
 | [supabase](supabase/README.md)       | project, secret, edgeFunction (`function` alias)                                                                                              |
@@ -60,6 +61,9 @@ Turso/PlanetScale database, Azure AD group, and the four Neotales suite provider
 These remain experimental; suite API compatibility is unverified. Azure AD and
 suite reads detect existence only, not configuration drift. SQL Server and runner
 providers are also experimental. No live-vendor qualification is implied.
+Rivet namespace/pool/actor have dedicated stateful loopback lifecycle contracts;
+pool updates and actor recreation support autofix. Archived namespace names are
+permanently retired and fail closed rather than attempting recreation.
 
 ClickHouse SELECT reads now use GET; AWS SQS/SNS/IAM Query reads also use GET.
 AWS JSON-RPC reads use explicit `awsReadOnly` opt-in plus a host-validated read-only
