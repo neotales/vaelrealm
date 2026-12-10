@@ -1,0 +1,6 @@
+{
+  "imports": {
+    "vael:realm": "./mock.ts",
+    "vael:realm/http": "./mock.ts"
+  }
+}
