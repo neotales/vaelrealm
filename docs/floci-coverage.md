@@ -1,6 +1,6 @@
 ---
 title: Floci provider coverage
-description: Live-tested AWS resource lifecycles and the remaining AWS, Azure and GCP provider gaps.
+description: Live-verified AWS, Azure and GCP resource surfaces and remaining Floci emulator gaps.
 visibility: public
 updated: 2026-12-10
 tags: [vaelrealm, floci, aws, azure, gcp, testing]
@@ -9,7 +9,9 @@ tags: [vaelrealm, floci, aws, azure, gcp, testing]
 # Floci provider coverage
 
 Vaelrealm live-tests **12 AWS services / 13 resource types** against
-`floci/floci:latest`. EventBridge contributes both a bus and a rule.
+`floci/floci:latest`, **9 Azure services** against `floci/floci-az:0.17.0`,
+and **11 of 13 implemented GCP resources** against `floci/floci-gcp:0.13.0`.
+EventBridge contributes both a bus and a rule.
 This qualifies the narrow resource surfaces below, not every API in each service,
 production AWS authentication, or complete upstream feature parity.
 
@@ -23,7 +25,10 @@ not ignored; unavailable Docker/images fail the suite.
 
 ```sh
 cargo test -p vrealm-js --test floci_aws_live_e2e -- --nocapture
-cargo test --workspace
+cargo test -p vrealm-js --test floci_azure_live_e2e -- --nocapture
+cargo test -p vrealm-js --test floci_gcp_live_e2e -- --nocapture
+mkdir -p target/tmp
+TMPDIR="$PWD/target/tmp" cargo test --workspace
 ```
 
 One scoped Floci container publishes an ephemeral loopback port. A private
@@ -38,11 +43,11 @@ The floating tag can change; each run prints its resolved image ID.
 
 ## Inventory summary
 
-| Cloud | Advertised service inventory | Implemented services (resource types) | Live-tested services |
-|-------|-----------------------------:|--------------------------------------:|---------------------:|
-| AWS   |            approximately 160 |                               12 (13) |                   12 |
-| Azure |          39 overview entries |                                 3 (3) |                    0 |
-| GCP   |          30 overview entries |                                 3 (4) |                    0 |
+| Cloud | Advertised service inventory | Implemented resource types | Live-verified coverage |
+|-------|-----------------------------:|---------------------------:|------------------------|
+| AWS   |            approximately 160 |                         13 | 12 services / 13 resources |
+| Azure |          39 overview entries |                          9 | 9 services |
+| GCP   |          30 overview entries |                         13 | 11 resources; 2 emulator quirks |
 
 These are overview snapshots, not contractual operation counts. Compound services,
 API variants and navigation-only entries make totals ambiguous. Every implemented
@@ -95,28 +100,49 @@ The remaining advertised families have **Missing / Untested** status:
 | Security and governance    | Signer, Network Firewall, RAM, Service Quotas, WAF v2, GuardDuty, Inspector, CloudTrail, CloudFront, Resource Groups, Resource Groups Tagging API, Resource Explorer 2, CloudHSM v2, Organizations, Account Management, IAM Access Analyzer, IAM Identity Center, Identity Store, Macie, Detective, Security Hub, Verified Permissions, Control Catalog, Control Tower, Service Catalog, Marketplace |
 | Billing and configuration  | Budgets, Pricing, Cost Explorer, Cost and Usage Reports, BCM Pricing Calculator, BCM Data Exports, FIS, Backup, Data Lifecycle Manager, Config, AppConfig, AppConfigData, CloudFormation, Cloud Control API                                                                                                                                                                                          |
 
-## Azure — `floci-io/floci-az`
+## Azure — `floci/floci-az:0.17.0`
 
-No Azure service is claimed as live-tested by this Vaelrealm suite.
+[`floci_azure_live_e2e.rs`](../crates/vrealm-js/tests/floci_azure_live_e2e.rs)
+live-verifies **9 services** through the engine lifecycle. Qualification covers
+these narrow resource surfaces, not complete Azure APIs.
 
-| Service / resource                                                                                                                                                                                                                                                                                                                                | Provider status | Live status | Limits                                                                          |
-|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|-------------|---------------------------------------------------------------------------------|
-| Blob Storage / container                                                                                                                                                                                                                                                                                                                          | Partial         | Untested    | Container existence; delete removes contents.                                   |
-| Queue Storage / queue                                                                                                                                                                                                                                                                                                                             | Partial         | Untested    | Existence, metadata and delete.                                                 |
-| Key Vault / secret                                                                                                                                                                                                                                                                                                                                | Partial         | Untested    | Narrow secret resource; no live qualification here.                             |
-| Table Storage, Functions, App Configuration, Cosmos DB, Event Hubs, ARM, API Management, Virtual Network, Virtual Machines, Redis, Container Registry                                                                                                                                                                                             | Missing         | Untested    | Advertised overview families; some have Docker-backed data planes.              |
+| Service / resource | Provider status | Live status | Limits |
+|--------------------|-----------------|-------------|--------|
+| Blob Storage / `blobContainer` | Partial | **Live Floci Tested** | Container lifecycle; delete removes contents. |
+| Queue Storage / `storageQueue` | Partial | **Live Floci Tested** | Queue existence and delete; messages unmanaged. |
+| Key Vault / `keyVaultSecret` | Partial | **Live Floci Tested** | Secret lifecycle; sensitive values must use secret handles. |
+| Table Storage / `table` | Partial | **Live Floci Tested** | Table lifecycle, not entity management. |
+| App Configuration / `appConfigKeyValue` | Partial | **Live Floci Tested** | Individual key/value lifecycle. |
+| ARM / `resourceGroup` | Partial | **Live Floci Tested** | Resource-group lifecycle. |
+| Virtual Network / `virtualNetwork` | Partial | **Live Floci Tested** | Network configuration, not every networking API. |
+| Cosmos DB / `cosmosDatabase` | Partial | **Live Floci Tested** | Database lifecycle, not documents or all data planes. |
+| Container Registry / `containerRegistry` | Partial | **Live Floci Tested** | Registry control-plane lifecycle, not image push/pull. |
+| Functions, Event Hubs, API Management, Virtual Machines, Redis | Missing | Untested | Advertised families; some have Docker-backed data planes. |
 | App Service, SignalR, Entra ID, Microsoft Graph, Service Bus, Azure SQL, PostgreSQL, MySQL, MariaDB, AKS, Container Apps, Event Grid, Monitor/Log Analytics, Communication Services Email, AI Search, IoT Hub, Cognitive Services/Azure OpenAI, Managed Identity, Azure Policy, RBAC, Resource Graph, Management Groups, ARM Template Deployments | Missing         | Untested    | Navigation-listed services; individual support needs service-page verification. |
 
-## GCP — `floci-io/floci-gcp`
+## GCP — `floci/floci-gcp:0.13.0`
 
-No GCP service is claimed as live-tested by this Vaelrealm suite.
+[`floci_gcp_live_e2e.rs`](../crates/vrealm-js/tests/floci_gcp_live_e2e.rs)
+implements **13 resources**, of which **11 are live-verified**. The test reports
+the resolved image digest and falls back to `latest` only if the pinned pull fails.
 
-| Service / resource                                                                                                                                                                                                                                                                                                          | Provider status | Live status   | Limits                                                                            |
-|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|---------------|-----------------------------------------------------------------------------------|
-| Cloud Storage / bucket                                                                                                                                                                                                                                                                                                      | Partial         | Contract Only | Bucket metadata; nonempty delete fails.                                           |
-| Pub/Sub / topic and subscription                                                                                                                                                                                                                                                                                            | Partial         | Contract Only | Topic/subscription lifecycle; topic or ack deadline changes replace subscription. |
-| Secret Manager / secret                                                                                                                                                                                                                                                                                                     | Partial         | Untested      | Metadata only; values and versions excluded.                                      |
-| Firestore, Datastore, Cloud Logging, Cloud KMS, IAM, STS, Managed Kafka, Cloud Run, Cloud Functions, Cloud SQL, Cloud Tasks, Cloud Scheduler, Cloud Monitoring, GKE, BigQuery, Service Usage, Firebase Auth/Identity Platform, Eventarc, IAM Credentials, Resource Manager, Cloud Billing, Cloud Billing Budgets, Cloud DNS | Missing         | Untested      | Advertised families; data-plane and stub behavior varies by service.              |
+| Service / resource | Provider status | Live status | Limits |
+|--------------------|-----------------|-------------|--------|
+| Cloud Storage / `storageBucket` | Partial | **Live Floci Tested** | Bucket metadata; nonempty delete fails. |
+| Pub/Sub / `pubsubTopic`, `pubsubSubscription` | Partial | **Live Floci Tested (2 resources)** | Topic or ack-deadline changes replace subscriptions, losing backlog. |
+| Secret Manager / `secret` | Partial | **Live Floci Tested** | Metadata only; versions/payloads excluded. Emulator discards labels; omit them. |
+| Cloud KMS / `kmsKeyRing`, `kmsCryptoKey` | Partial | **Live Floci Tested (2 resources)** | Ring qualified as key parent; `retainOnDelete: true` required. Destroy retains remote keys/rings. |
+| IAM / `serviceAccount` | Partial | **Live Floci Tested** | Account lifecycle, not keys or IAM policies. |
+| BigQuery / `bigQueryDataset`, `bigQueryTable` | Partial | **Live Floci Tested (2 resources)** | Dataset/table metadata; schema changes replace tables and lose rows. |
+| Cloud Scheduler / `schedulerJob` | Partial | **Live Floci Tested** | Pub/Sub targets only. |
+| Resource Manager / `project` | Partial | **Live Floci Tested** | Explicit `apiVersion: "v1"` for Floci; destroy requests soft deletion. |
+| Cloud Tasks / `tasksQueue` | Partial | **Not live-qualified — emulator quirk** | Published 0.13.0 and tested latest/0.14.0 expose gRPC only; REST queue POST returns 404. |
+| Cloud DNS / `dnsZone` | Partial | **Not live-qualified — emulator quirk** | REST zone POST hits the GCS XML catch-all: 400, `uploadId is required`. |
+| Firestore, Datastore, Cloud Logging, STS, Managed Kafka, Cloud Run, Cloud Functions, Cloud SQL, Cloud Monitoring, GKE, Service Usage, Firebase Auth/Identity Platform, Eventarc, IAM Credentials, Cloud Billing, Cloud Billing Budgets | Missing | Untested | Advertised families; data-plane and stub behavior varies by service. |
+
+The two REST quirks are asserted explicitly, not silently skipped or counted as
+successful lifecycles. KMS retention and project soft deletion are checked as such,
+not misreported as physical erasure. See the [GCP provider limits](../providers/gcp/README.md).
 
 ## Sources
 
@@ -124,4 +150,5 @@ No GCP service is claimed as live-tested by this Vaelrealm suite.
 - [Azure repository](https://github.com/floci-io/floci-az) and [service overview](https://floci.io/floci-az/services/)
 - [GCP repository](https://github.com/floci-io/floci-gcp) and [service overview](https://floci.io/floci-gcp/services/)
 - [AWS provider contracts and limits](../providers/aws/README.md), [Azure providers](../providers/azure/README.md), [GCP providers](../providers/gcp/README.md)
-- [Live lifecycle test](../crates/vrealm-js/tests/floci_aws_live_e2e.rs) and [host security regressions](../crates/vrealm-js/tests/engine_http_e2e.rs)
+- Live lifecycle tests: [AWS](../crates/vrealm-js/tests/floci_aws_live_e2e.rs), [Azure](../crates/vrealm-js/tests/floci_azure_live_e2e.rs), [GCP](../crates/vrealm-js/tests/floci_gcp_live_e2e.rs)
+- [Host security regressions](../crates/vrealm-js/tests/engine_http_e2e.rs)
