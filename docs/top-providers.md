@@ -12,7 +12,7 @@ roadmap order: P0 foundational/current milestone, P1 next useful integrations, P
 broader or specialized coverage. See the [provider index](../providers/README.md)
 for imports, resources, and qualification limits.
 
-All 37 in-repo providers are listed below. Roadmap-only targets are explicitly
+All 38 in-repo providers are listed below. Roadmap-only targets are explicitly
 marked Planned; loopback contracts do not promote experimental providers to M1.
 
 ## Cloud & Virtualization
@@ -32,6 +32,7 @@ marked Planned; loopback contracts do not promote experimental providers to M1.
 |----------|---------------------|----------------------|--------------------------------------------------------------------------|---------------|----------------------|
 | `docker` | `vael:realm/docker` | Docker daemon access | Real Docker daemon lifecycle                                             | P0            | Verified M1          |
 | `k8s`    | `vael:realm/http`   | Bearer               | Namespace/Secret loopback contracts; local cluster qualification pending | P1            | Experimental In-Repo |
+| `rivet` | `vael:realm/http` | Bearer (`SecretRef`); admin for namespaces | Engine 2.3.31 namespace/pool/actor stateful loopback lifecycle contracts; no live qualification | P1 | Experimental In-Repo |
 
 ## Databases & Messaging
 
@@ -123,6 +124,9 @@ marked Planned; loopback contracts do not promote experimental providers to M1.
 - Existing milestone evidence is real Docker-backed Docker/Postgres/Floci AWS
   tests and Cloudflare/Proxmox loopback mocks. Standalone `aws` is not the
   Docker-backed `floci.aws` emulator resource.
+- Rivet targets current Engine 2.3.31 pools, not historical runner configs.
+  Namespace archive is irreversible and fails closed on out-of-band archival;
+  pool tuning drift and missing actors support autofix. Actor input is write-only.
 - This public roadmap is not a support matrix or a credential-handling
   specification. Confirm vendor details, permissions, destructive behavior, and
   the individual provider README before using a resource.
