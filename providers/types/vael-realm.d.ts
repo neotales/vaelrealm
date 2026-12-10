@@ -30,12 +30,15 @@ declare module "vael:realm/docker" {
   import type { SecretRef } from "vael:realm";
   export const docker: {
     listContainers(opts?: { host?: string; all?: boolean }): Promise<Array<Record<string, unknown>>>;
+    /** Raw Config.Env is always null, including across engine restarts. */
     inspectContainer(idOrName: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>;
-    createContainer(spec: { host?: string; name: string; image: string; cmd?: string[]; env?: Record<string, string | SecretRef>; labels?: Record<string, string>; ports?: Record<string, number>; network?: string; mounts?: Array<{ source: string; target: string; readOnly?: boolean }> }): Promise<{ id: string }>;
+    createContainer(spec: { host?: string; name: string; image: string; cmd?: string[]; entrypoint?: string[]; workingDir?: string; user?: string; hostname?: string; restartPolicy?: "no" | "always" | "unless-stopped" | "on-failure"; env?: Record<string, string | SecretRef>; labels?: Record<string, string>; ports?: Record<string, number | string>; network?: string; mounts?: Array<{ source: string; target: string; readOnly?: boolean }> }): Promise<{ id: string }>;
     startContainer(idOrName: string, opts?: { host?: string }): Promise<void>; stopContainer(idOrName: string, opts?: { host?: string; timeoutSecs?: number }): Promise<void>; removeContainer(idOrName: string, opts?: { host?: string; force?: boolean }): Promise<void>;
-    listNetworks(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; createNetwork(spec: { host?: string; name: string; driver?: string; labels?: Record<string, string> }): Promise<{ id: string }>; removeNetwork(idOrName: string, opts?: { host?: string }): Promise<void>;
-    listVolumes(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; inspectVolume(name: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>; createVolume(spec: { host?: string; name: string; driver?: string; labels?: Record<string, string> }): Promise<{ name: string }>; removeVolume(name: string, opts?: { host?: string; force?: boolean }): Promise<void>;
-    pullImage(image: string, opts?: { host?: string }): Promise<void>;
+    listNetworks(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; inspectNetwork(idOrName: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>; createNetwork(spec: { host?: string; name: string; driver?: string; internal?: boolean; labels?: Record<string, string>; options?: Record<string, string> }): Promise<{ id: string }>; removeNetwork(idOrName: string, opts?: { host?: string }): Promise<void>;
+    listVolumes(opts?: { host?: string }): Promise<Array<Record<string, unknown>>>; inspectVolume(name: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>; createVolume(spec: { host?: string; name: string; driver?: string; labels?: Record<string, string>; driverOpts?: Record<string, string> }): Promise<{ name: string }>; removeVolume(name: string, opts?: { host?: string; force?: boolean }): Promise<void>;
+    pullImage(image: string, opts?: { host?: string; tag?: string; platform?: string }): Promise<{ pulled: boolean; events: unknown[] }>;
+    inspectImage(image: string, opts?: { host?: string }): Promise<Record<string, unknown> | null>;
+    removeImage(image: string, opts?: { host?: string; force?: boolean; noPrune?: boolean }): Promise<void>;
   };
 }
 declare module "vael:realm/sql" {
