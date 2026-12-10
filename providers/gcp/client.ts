@@ -9,7 +9,7 @@ export interface GcpConfig {
   /** Access token required outside the loopback emulator. */
   token?: SecretRef;
 }
-type Service = "storage" | "pubsub" | "secretmanager";
+export type Service = "storage" | "pubsub" | "secretmanager" | "cloudkms" | "iam" | "bigquery" | "cloudscheduler" | "cloudtasks" | "dns" | "cloudresourcemanager";
 export async function request(config: GcpConfig, service: Service, path: string, options: HttpRequestOptions = {}) {
   const base = (config.endpointUrl ?? `https://${service === "storage" ? "storage" : service}.googleapis.com`).replace(/\/+$/, "");
   const local = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(base);
