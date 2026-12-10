@@ -13,8 +13,10 @@ export interface VirtualNetworkProps extends ResourceGroupProps {
   resourceGroup: string;
   addressPrefixes: string[];
 }
+/** Build the encoded resource-group ARM route. */
 export const resourceGroupPath = (p: ResourceGroupProps) =>
   `/subscriptions/${encodeURIComponent(p.subscriptionId)}/resourcegroups/${encodeURIComponent(p.name)}?api-version=2021-04-01`;
+/** Build the encoded virtual-network ARM route. */
 export const networkPath = (p: VirtualNetworkProps) =>
   `/subscriptions/${encodeURIComponent(p.subscriptionId)}/resourceGroups/${encodeURIComponent(p.resourceGroup)}/providers/Microsoft.Network/virtualNetworks/${encodeURIComponent(p.name)}?api-version=2023-05-01`;
 

@@ -6,6 +6,19 @@ import { appConfigKeyValue } from "./appconfig.ts";
 import { resourceGroup, virtualNetwork } from "./arm.ts";
 import { cosmosDatabase } from "./cosmos.ts";
 import { containerRegistry } from "./acr.ts";
+import { userAssignedIdentity } from "./managed_identity.ts";
+import { roleDefinition, roleAssignment } from "./rbac.ts";
+import { virtualMachine } from "./vm.ts";
+import { containerAppEnvironment, containerApp } from "./container_apps.ts";
+import { aksCluster } from "./aks.ts";
+import { dnsZone, dnsRecordSet } from "./dns.ts";
+export { userAssignedIdentity, roleDefinition, roleAssignment, virtualMachine, containerAppEnvironment, containerApp, aksCluster, dnsZone, dnsRecordSet };
+export type { UserAssignedIdentityProps } from "./managed_identity.ts";
+export type { RoleDefinitionProps, RoleAssignmentProps } from "./rbac.ts";
+export type { VirtualMachineProps } from "./vm.ts";
+export type { ContainerAppEnvironmentProps, ContainerAppProps } from "./container_apps.ts";
+export type { AksClusterProps } from "./aks.ts";
+export type { DnsZoneProps, DnsRecordSetProps } from "./dns.ts";
 export { blobContainer, storageQueue, keyVaultSecret, table, appConfigKeyValue, resourceGroup, virtualNetwork, cosmosDatabase, containerRegistry };
 export type { AzureConfig } from "./client.ts";
 export type { BlobContainerProps } from "./blob.ts";
@@ -25,6 +38,15 @@ export type { ContainerRegistryProps } from "./acr.ts";
  * const container = azure.blobContainer("demo.blobs", { accountName: "demo", name: "data" });
  */
 export const azure = {
+  userAssignedIdentity,
+  roleDefinition,
+  roleAssignment,
+  virtualMachine,
+  containerAppEnvironment,
+  containerApp,
+  aksCluster,
+  dnsZone,
+  dnsRecordSet,
   /**
    * Owns a private blob container, not its blobs; destroy removes contents.
    * @param fqn Unique realm resource identity.
