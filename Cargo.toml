@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/vrealm-core", "crates/vrealm-state"]
+
+[workspace.package]
+version = "0.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+authors = ["Neotales", "x0craft"]
+
+[workspace.dependencies]
+neotales-age = { path = "../rs/age" }
+blake3 = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zeroize = { version = "1.8", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"

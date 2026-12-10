@@ -1,0 +1,20 @@
+[package]
+name = "vrealm-core"
+description = "Resource IR, DAG planner, secret handles, and telemetry hooks for Vaelrealm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
