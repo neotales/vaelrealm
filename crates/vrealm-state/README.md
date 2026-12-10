@@ -129,6 +129,11 @@ and field resealing. Back up keyrings and metadata together with resource files.
 - `{"$ephemeral":"<plaintext>"}` becomes `{"$ephemeralHash":"hmac-blake3:…","kid":"…"}`. The plaintext is not stored.
 
 Field identities use RFC 6901 JSON Pointers and length-framed cryptographic contexts.
+`FieldCipher::new` selects `inputs`; `for_outputs()` selects `outputs`. The section
+is a separate framed KDF, AAD, and comparison-MAC component, never a pointer prefix.
+This alpha correction changes v2 authentication: pre-section v2 ciphertext fails
+closed too. Recover it with the matching old binary and explicitly reseal offline;
+there is no insecure legacy-context fallback.
 Secret comparison uses field-bound, scope-keyed BLAKE3 tokens, not display redaction.
 Resource filenames include the full BLAKE3 FQN digest; reads and deletes verify the embedded FQN.
 

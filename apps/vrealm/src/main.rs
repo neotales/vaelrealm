@@ -17,7 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
-use vrealm_core::{ExecutionMode, NoopTelemetrySink, OnDrift, PlanAction, TelemetrySink};
+use vrealm_core::{
+    ExecutionMode, NoopTelemetrySink, OnDrift, PlanAction, SecretRedactor, TelemetrySink,
+};
 use vrealm_js::{ApplyReport, DestroyReport, ExecutionPlan, UnlockedEngineConfig, VrealmEngine};
 use vrealm_state::{
     AgeParty, KeyProvider, KeyProviderKind, LocalFsBackend, ProviderEnvironment, ResourceIndex,
@@ -274,23 +276,35 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match runtime.block_on(run(cli)) {
+    let mut redactor = None;
+    match runtime.block_on(run(cli, &mut redactor)) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("vrealm: {error}");
+            eprintln!(
+                "vrealm: {}",
+                render_error(error.as_ref(), redactor.as_deref())
+            );
             ExitCode::from(1)
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<ExitCode> {
+fn render_error(error: &dyn StdError, redactor: Option<&SecretRedactor>) -> String {
+    let text = error.to_string();
+    match redactor {
+        Some(redactor) => redactor.scrub(&text),
+        None => text,
+    }
+}
+
+async fn run(cli: Cli, redactor: &mut Option<Arc<SecretRedactor>>) -> Result<ExitCode> {
     match cli.command {
         Command::Init(args) => init(&cli.identity, args).await,
         Command::Key(args) => key(&cli.identity, args).await,
-        Command::Plan(args) => plan(&cli.identity, args).await,
-        Command::Apply(args) => apply(&cli.identity, args).await,
-        Command::Drift(args) => drift(&cli.identity, args).await,
-        Command::Destroy(args) => destroy(&cli.identity, args).await,
+        Command::Plan(args) => plan(&cli.identity, args, redactor).await,
+        Command::Apply(args) => apply(&cli.identity, args, redactor).await,
+        Command::Drift(args) => drift(&cli.identity, args, redactor).await,
+        Command::Destroy(args) => destroy(&cli.identity, args, redactor).await,
         Command::State(args) => state(args),
         Command::ForceUnlock(args) => force_unlock(args),
     }
@@ -515,11 +529,16 @@ fn ensure_private_gitignore(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn plan(identity_override: &Option<PathBuf>, args: PlanArgs) -> Result<ExitCode> {
+async fn plan(
+    identity_override: &Option<PathBuf>,
+    args: PlanArgs,
+    redactor: &mut Option<Arc<SecretRedactor>>,
+) -> Result<ExitCode> {
     let mut engine = load_engine(
         identity_override,
         &args.scope,
         args.file.as_deref().unwrap_or(Path::new(DEFAULT_ENTRY)),
+        redactor,
     )
     .await?;
     let plan = engine.plan(args.mode.into(), args.on_drift.into()).await?;
@@ -531,11 +550,16 @@ async fn plan(identity_override: &Option<PathBuf>, args: PlanArgs) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-async fn apply(identity_override: &Option<PathBuf>, args: ApplyArgs) -> Result<ExitCode> {
+async fn apply(
+    identity_override: &Option<PathBuf>,
+    args: ApplyArgs,
+    redactor: &mut Option<Arc<SecretRedactor>>,
+) -> Result<ExitCode> {
     let mut engine = load_engine(
         identity_override,
         &args.scope,
         args.file.as_deref().unwrap_or(Path::new(DEFAULT_ENTRY)),
+        redactor,
     )
     .await?;
     let report = engine.apply(args.mode.into(), args.on_drift.into()).await?;
@@ -547,11 +571,16 @@ async fn apply(identity_override: &Option<PathBuf>, args: ApplyArgs) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-async fn drift(identity_override: &Option<PathBuf>, args: DriftArgs) -> Result<ExitCode> {
+async fn drift(
+    identity_override: &Option<PathBuf>,
+    args: DriftArgs,
+    redactor: &mut Option<Arc<SecretRedactor>>,
+) -> Result<ExitCode> {
     let mut engine = load_engine(
         identity_override,
         &args.scope,
         args.file.as_deref().unwrap_or(Path::new(DEFAULT_ENTRY)),
+        redactor,
     )
     .await?;
     let plan = engine.drift().await?;
@@ -589,11 +618,16 @@ async fn drift(identity_override: &Option<PathBuf>, args: DriftArgs) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-async fn destroy(identity_override: &Option<PathBuf>, args: DestroyArgs) -> Result<ExitCode> {
+async fn destroy(
+    identity_override: &Option<PathBuf>,
+    args: DestroyArgs,
+    redactor: &mut Option<Arc<SecretRedactor>>,
+) -> Result<ExitCode> {
     let mut engine = load_engine(
         identity_override,
         &args.scope,
         args.file.as_deref().unwrap_or(Path::new(DEFAULT_ENTRY)),
+        redactor,
     )
     .await?;
     let report = engine.destroy().await?;
@@ -762,8 +796,11 @@ async fn load_engine(
     identity_override: &Option<PathBuf>,
     scope: &ScopeArgs,
     entry: &Path,
+    redactor: &mut Option<Arc<SecretRedactor>>,
 ) -> Result<VrealmEngine> {
     let mut engine = build_engine(identity_override, scope).await?;
+    // Keep the shared registrations alive through failures and engine drop.
+    *redactor = Some(engine.secret_redactor());
     engine.load(entry).await?;
     Ok(engine)
 }

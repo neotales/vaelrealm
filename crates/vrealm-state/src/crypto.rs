@@ -196,6 +196,7 @@ pub struct FieldCipher<'a> {
     fqn: &'a str,
     kid: &'a str,
     dek: &'a ScopeDek,
+    section: &'static str,
 }
 
 impl fmt::Debug for FieldCipher<'_> {
@@ -206,12 +207,14 @@ impl fmt::Debug for FieldCipher<'_> {
             .field("stage", &self.stage)
             .field("fqn", &self.fqn)
             .field("kid", &self.kid)
+            .field("section", &self.section)
             .finish()
     }
 }
 
 impl<'a> FieldCipher<'a> {
-    /// Binds `dek` to one resource. The key is borrowed, not copied into logs.
+    /// Binds `dek` to one resource's inputs. The key is borrowed, not copied into logs.
+    /// Use [`Self::for_outputs`] for the independently authenticated output section.
     #[must_use]
     pub fn new(
         project: &'a str,
@@ -226,7 +229,15 @@ impl<'a> FieldCipher<'a> {
             fqn,
             kid,
             dek,
+            section: "inputs",
         }
+    }
+
+    /// Selects the output domain, distinct from every input JSON Pointer.
+    #[must_use]
+    pub fn for_outputs(mut self) -> Self {
+        self.section = "outputs";
+        self
     }
 
     /// Replaces `$seal` and `$ephemeral` markers, preserving unchanged ciphertext.
@@ -345,8 +356,15 @@ impl<'a> FieldCipher<'a> {
                 field_path: field_path.to_owned(),
             });
         }
-        let mut subkey = derive_subkey(self.dek.as_bytes(), self.fqn, field_path)?;
-        let aad = associated_data(self.project, self.stage, self.fqn, field_path, self.kid);
+        let mut subkey = derive_subkey(self.dek.as_bytes(), self.fqn, self.section, field_path)?;
+        let aad = associated_data(
+            self.project,
+            self.stage,
+            self.fqn,
+            self.section,
+            field_path,
+            self.kid,
+        );
         let cipher =
             XChaCha20Poly1305::new_from_slice(subkey.as_ref()).map_err(|_| StateError::Kdf)?;
         let nonce = XNonce::from(parsed.nonce);
@@ -416,6 +434,7 @@ impl<'a> FieldCipher<'a> {
             fqn: self.fqn,
             kid,
             dek,
+            section: self.section,
         }
         .seal_json(&opened, None)
     }
@@ -485,8 +504,15 @@ impl<'a> FieldCipher<'a> {
     }
 
     fn encrypt_field(&self, field_path: &str, plaintext: &str) -> Result<Value, StateError> {
-        let mut subkey = derive_subkey(self.dek.as_bytes(), self.fqn, field_path)?;
-        let aad = associated_data(self.project, self.stage, self.fqn, field_path, self.kid);
+        let mut subkey = derive_subkey(self.dek.as_bytes(), self.fqn, self.section, field_path)?;
+        let aad = associated_data(
+            self.project,
+            self.stage,
+            self.fqn,
+            self.section,
+            field_path,
+            self.kid,
+        );
         let cipher =
             XChaCha20Poly1305::new_from_slice(subkey.as_ref()).map_err(|_| StateError::Kdf)?;
         let nonce_bytes = random_array::<24>()?;
@@ -518,6 +544,7 @@ impl<'a> FieldCipher<'a> {
             self.project.as_bytes(),
             self.stage.as_bytes(),
             self.fqn.as_bytes(),
+            self.section.as_bytes(),
             field_path.as_bytes(),
             plaintext.as_bytes(),
         ]));
@@ -613,12 +640,20 @@ fn join_path(prefix: &str, key: &str) -> String {
     format!("{prefix}/{escaped}")
 }
 
-fn associated_data(project: &str, stage: &str, fqn: &str, field_path: &str, kid: &str) -> Vec<u8> {
+fn associated_data(
+    project: &str,
+    stage: &str,
+    fqn: &str,
+    section: &str,
+    field_path: &str,
+    kid: &str,
+) -> Vec<u8> {
     length_prefixed(&[
         SECRET_VERSION.as_bytes(),
         project.as_bytes(),
         stage.as_bytes(),
         fqn.as_bytes(),
+        section.as_bytes(),
         field_path.as_bytes(),
         kid.as_bytes(),
     ])
@@ -627,11 +662,13 @@ fn associated_data(project: &str, stage: &str, fqn: &str, field_path: &str, kid:
 fn derive_subkey(
     dek: &[u8; 32],
     fqn: &str,
+    section: &str,
     field_path: &str,
 ) -> Result<Zeroizing<[u8; 32]>, StateError> {
     let info = length_prefixed(&[
         SUBKEY_INFO_PREFIX.as_bytes(),
         fqn.as_bytes(),
+        section.as_bytes(),
         field_path.as_bytes(),
     ]);
     hkdf_expand(dek, &info)
@@ -687,20 +724,20 @@ mod tests {
         let transplanted = serde_json::json!({"a": {"b": literal["a.b"]}});
         assert!(cipher.open_json(&transplanted).is_err());
         assert_ne!(
-            associated_data("proj", "prod", "resource", "/a.b", "kid"),
-            associated_data("proj", "prod", "resource", "/a/b", "kid")
+            associated_data("proj", "prod", "resource", "inputs", "/a.b", "kid"),
+            associated_data("proj", "prod", "resource", "inputs", "/a/b", "kid")
         );
         assert_ne!(
-            derive_subkey(dek.as_bytes(), "resource", "/a.b")
+            derive_subkey(dek.as_bytes(), "resource", "inputs", "/a.b")
                 .unwrap()
                 .as_ref(),
-            derive_subkey(dek.as_bytes(), "resource", "/a/b")
+            derive_subkey(dek.as_bytes(), "resource", "inputs", "/a/b")
                 .unwrap()
                 .as_ref()
         );
         assert_ne!(
-            associated_data("a|b", "c", "resource", "/a", "kid"),
-            associated_data("a", "b|c", "resource", "/a", "kid")
+            associated_data("a|b", "c", "resource", "inputs", "/a", "kid"),
+            associated_data("a", "b|c", "resource", "inputs", "/a", "kid")
         );
         for (literal_key, nested_key) in [("a/b", "a"), ("a~b", "a~0b"), ("", "a")] {
             let source = serde_json::json!({literal_key: {"$seal": "value"}});
@@ -723,6 +760,60 @@ mod tests {
 
     fn cipher<'a>(dek: &'a ScopeDek, fqn: &'a str) -> FieldCipher<'a> {
         FieldCipher::new("proj", "prod", fqn, "dek-2026-12-01", dek)
+    }
+
+    // Critical authentication boundary: record sections are not JSON Pointer keys.
+    #[test]
+    fn input_outputs_subtree_cannot_transplant_into_record_outputs() {
+        let dek = ScopeDek::generate().unwrap();
+        let inputs = cipher(&dek, "resource");
+        let sealed = inputs
+            .seal_json(
+                &serde_json::json!({"outputs": {"token": {"$seal": "value"}}}),
+                None,
+            )
+            .unwrap();
+        let outputs = inputs.for_outputs();
+        let transplanted = serde_json::json!({"token": sealed["outputs"]["token"]});
+        assert!(matches!(
+            outputs.open_json(&transplanted),
+            Err(StateError::FieldAuth { .. })
+        ));
+        let sealed_output = outputs.seal_field("/token", "value", None).unwrap();
+        assert!(matches!(
+            inputs.open_field("/outputs/token", &sealed_output),
+            Err(StateError::FieldAuth { .. })
+        ));
+        // Both KDF and AAD bind the section independently of the pointer.
+        assert_ne!(
+            derive_subkey(dek.as_bytes(), "resource", "inputs", "/token")
+                .unwrap()
+                .as_ref(),
+            derive_subkey(dek.as_bytes(), "resource", "outputs", "/token")
+                .unwrap()
+                .as_ref()
+        );
+        assert_ne!(
+            associated_data("proj", "prod", "resource", "inputs", "/token", "kid"),
+            associated_data("proj", "prod", "resource", "outputs", "/token", "kid")
+        );
+        assert_ne!(
+            inputs.ephemeral_hash("/token", "value").unwrap(),
+            outputs.ephemeral_hash("/token", "value").unwrap()
+        );
+        let rotated = outputs
+            .rekey(
+                "rotated",
+                &dek,
+                &serde_json::json!({"token": sealed_output}),
+            )
+            .unwrap();
+        assert!(
+            FieldCipher::new("proj", "prod", "resource", "rotated", &dek)
+                .for_outputs()
+                .open_json(&rotated)
+                .is_ok()
+        );
     }
 
     fn sample() -> Value {

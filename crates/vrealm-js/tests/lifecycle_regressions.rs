@@ -125,6 +125,69 @@ async fn secret_outputs_are_sealed_stable_and_restored_as_opaque_handles() {
 }
 
 #[tokio::test]
+async fn storage_only_markers_cannot_hide_nested_secret_handles() {
+    for marker in ["$secret", "$seal", "$ephemeral", "$ephemeralHash"] {
+        let mut f = Fixture::new();
+        f.load(&format!(
+            r#"realm.resource("forged-envelope", {{
+            type: "test", inputs: {{}},
+            create() {{ return {{ outputs: {{
+                "{marker}": "vael:enc:v2", nested: realm.secret("top-secret")
+            }} }}; }}
+        }});"#
+        ))
+        .await;
+        let result = f
+            .engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await;
+        assert!(result.is_err(), "accepted storage-only marker {marker}");
+        assert!(f.record("forged-envelope").is_none());
+    }
+}
+
+#[tokio::test]
+async fn storage_only_markers_in_nested_inputs_are_rejected_without_writes() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"realm.resource("forged-input", {
+        type: "test", inputs: { values: [{
+            "$secret": "vael:enc:v2", nested: realm.secret("top-secret")
+        }] },
+        create() { throw new Error("create must not run"); }
+    });"#,
+    )
+    .await;
+    let error = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("storage-only secret markers"));
+    assert!(f.record("forged-input").is_none());
+}
+
+#[tokio::test]
+async fn graph_errors_redact_registered_resource_and_dependency_names() {
+    let mut f = Fixture::new();
+    let entry = f.root.path().join("graph-error.ts");
+    fs::write(
+        &entry,
+        r#"import { realm } from "vael:realm";
+        realm.secret("graph-error-test-secret");
+        realm.resource("graph-error-test-secret-resource", {
+            type: "test", inputs: {},
+            dependsOn: ["graph-error-test-secret-dependency"]
+        });"#,
+    )
+    .unwrap();
+    let error = f.engine.load(&entry).await.unwrap_err().to_string();
+    assert!(error.contains("unknown dependency"), "{error}");
+    assert!(!error.contains("graph-error-test-secret"), "{error}");
+    assert!(error.contains("[REDACTED]"), "{error}");
+}
+
+#[tokio::test]
 async fn ephemeral_secrets_cannot_be_persisted_in_outputs() {
     let mut f = Fixture::new();
     f.load(r#"realm.resource("ephemeral-output", {

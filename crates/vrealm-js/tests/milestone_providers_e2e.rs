@@ -221,6 +221,40 @@ impl Response {
 
 type Handler = Arc<dyn Fn(&Request) -> Response + Send + Sync>;
 
+#[tokio::test]
+async fn cloudflare_dns_batch_read_rejects_excessive_pagination_and_records() {
+    for oversized_records in [false, true] {
+        let requests = Arc::new(AtomicU64::new(0));
+        let calls = requests.clone();
+        let (address, server) = spawn_server(Arc::new(move |_| {
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            Response::json(200, &json!({
+                "success": true,
+                "result": if oversized_records { vec![json!({"id": "unused"}); 10_001] } else { vec![] },
+                "result_info": { "total_pages": if call == 0 { 101 } else { 1 } }
+            }), None)
+        })).await;
+        let root = prepare_root(&format!(
+            r#"
+            import {{ cloudflare }} from "./providers/cloudflare/mod.ts";
+            cloudflare.dnsRecord("cf/dns", {{
+                token: "synthetic-token", baseUrl: "http://{address}",
+                zoneId: "zone", name: "example", type: "TXT", content: "test"
+            }});
+        "#
+        ));
+        let mut engine = engine_for(root.path(), "dns-cap", "dev");
+        engine.load(&root.entry()).await.unwrap();
+        let result = engine
+            .plan(ExecutionMode::Reconcile, OnDrift::Autofix)
+            .await;
+        server.abort();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("DNS pagination limit"), "{error}");
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+    }
+}
+
 async fn spawn_server(handler: Handler) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let address = listener.local_addr().expect("mock address");

@@ -4,6 +4,13 @@ Import `cloudflare` from `./providers/cloudflare/mod.ts` locally or
 `gh:neotales/vaelrealm@dev/providers/cloudflare/mod.ts` remotely. Each resource
 takes a token and optionally a `baseUrl`; use a secret reference for the token.
 
+## DNS pagination
+
+DNS `batchRead` has a shared ceiling of 100 pages, 10,000 returned records, and
+30 seconds across all credential/zone groups. Excessive or invalid advertised
+page/record totals fail explicitly; there is no cap override. Split larger
+topologies into separate operations rather than trusting unbounded remote totals.
+
 ## Workers and D1
 
 `workerScript` takes `accountId`, `scriptName`, `script`. It uploads **legacy

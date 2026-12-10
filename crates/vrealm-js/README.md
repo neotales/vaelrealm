@@ -23,6 +23,8 @@ Prior outputs return to hooks as fresh opaque handles, not plaintext. Persistent
 outputs reject ephemeral secrets, and exports reject all secret handles. Ordinary
 strings are not automatically classified or sealed. Use only trusted providers
 and caller-owned state directories.
+Provider inputs/outputs reject storage-only `$seal`, `$secret`, `$ephemeral`,
+and `$ephemeralHash` keys anywhere in the tree before materializing handles.
 
 JSON conversion omits undefined object members (including optional HTTP
 options), while preserving explicit nulls and null array slots. This matches
@@ -52,7 +54,9 @@ a positive integer when supplied.
 
 1. `load` evaluates the entry module in `vaeljs-lite-core`, captures resource
    registrations and their `JsFunctionHandle` hooks, and builds a validated
-   `ResourceGraph`. Nothing remote is mutated.
+    `ResourceGraph`. Nothing remote is mutated.
+    Graph errors scrub registered secrets; `secret_redactor()` shares those
+    registrations with embedders for final error rendering after engine drop.
 2. `plan`, `apply`, `drift`, and `destroy` read stored state from
    `LocalFsBackend`, coalesce `batchRead` calls per resource type, diff with
    `vrealm_core::diff_resource`, and mutate only what the plan permits. State is

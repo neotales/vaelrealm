@@ -232,6 +232,35 @@ fn resolve_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String
 
 /// Replaces secret-marker objects with `$seal` / `$ephemeral` markers.
 fn storage_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String> {
+    // Validate the whole caller-owned tree before allocating any plaintext.
+    reject_storage_markers(value)?;
+    storage_at(arena, value)
+}
+
+fn reject_storage_markers(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            if ["$seal", "$secret", "$ephemeral", "$ephemeralHash"]
+                .iter()
+                .any(|key| map.contains_key(*key))
+            {
+                return Err("storage-only secret markers are forbidden in provider values".into());
+            }
+            for child in map.values() {
+                reject_storage_markers(child)?;
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                reject_storage_markers(child)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn storage_at(arena: &SecretVaultArena, value: &Value) -> Result<Value, String> {
     validate_secret_marker(arena, value)?;
     if let Some(object) = value.as_object() {
         if let Some(id) = object.get(SECRET_KEY).and_then(Value::as_str) {
@@ -247,14 +276,14 @@ fn storage_with(arena: &SecretVaultArena, value: &Value) -> Result<Value, String
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, child) in map {
-                out.insert(key.clone(), storage_with(arena, child)?);
+                out.insert(key.clone(), storage_at(arena, child)?);
             }
             Ok(Value::Object(out))
         }
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(storage_with(arena, item)?);
+                out.push(storage_at(arena, item)?);
             }
             Ok(Value::Array(out))
         }
@@ -373,6 +402,23 @@ pub(crate) fn build_host_modules(state: Arc<RealmHostState>) -> Vec<HostModule> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Critical capability validation boundary; no runtime fixture is necessary.
+    #[test]
+    fn storage_markers_are_rejected_before_any_handle_is_materialized() {
+        let arena = SecretVaultArena::new();
+        for marker in ["$seal", "$secret", "$ephemeral", "$ephemeralHash"] {
+            let value = serde_json::json!({
+                "a": {SECRET_KEY: "not-in-the-arena"},
+                "z": [{marker: "caller-supplied"}]
+            });
+            // The invalid handle would fail first without a whole-tree preflight.
+            assert_eq!(
+                storage_with(&arena, &value).unwrap_err(),
+                "storage-only secret markers are forbidden in provider values"
+            );
+        }
+    }
 
     // Critical capability validation boundary; no runtime fixture is necessary.
     #[test]

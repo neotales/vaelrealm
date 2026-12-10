@@ -53,6 +53,42 @@ fn help_lists_the_command_surface() {
 }
 
 #[test]
+fn final_stderr_redacts_graph_errors_and_hook_resource_names() {
+    let root = tempfile::tempdir().unwrap();
+    assert_success(&vrealm(root.path(), &["init"]));
+    for (command, definition, expected) in [
+        (
+            "plan",
+            r#"dependsOn: ["stderr-test-secret-dependency"]"#,
+            "unknown dependency",
+        ),
+        (
+            "apply",
+            r#"create() { throw new Error("synthetic failure"); }"#,
+            "synthetic failure",
+        ),
+    ] {
+        fs::write(
+            root.path().join("vrealm.ts"),
+            format!(
+                r#"import {{ realm }} from "vael:realm";
+            realm.secret("stderr-test-secret");
+            realm.resource("stderr-test-secret-resource", {{
+                type: "test", inputs: {{}}, {definition}
+            }});"#
+            ),
+        )
+        .unwrap();
+        let output = vrealm(root.path(), &[command]);
+        assert_eq!(output.status.code(), Some(1));
+        let error = stderr(&output);
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("[REDACTED]"), "{error}");
+        assert!(!error.contains("stderr-test-secret"), "{error}");
+    }
+}
+
+#[test]
 fn full_local_lifecycle() {
     let root = tempfile::tempdir().expect("temp dir");
     let directory = root.path();

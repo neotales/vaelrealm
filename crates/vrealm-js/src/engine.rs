@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vaeljs_lite_core::{HostValue, Runtime, RuntimeOptions};
 use vrealm_core::{
-    DriftPolicy, ExecutionMode, OnDrift, PlanAction, RESOURCE_SCHEMA, ResourceGraph,
-    ResourceRecord, ResourceSpec, SecretVaultArena, TelemetrySink, compute_input_hash,
-    diff_resource, needs_remote_read,
+    CoreError, DriftPolicy, ExecutionMode, OnDrift, PlanAction, RESOURCE_SCHEMA, ResourceGraph,
+    ResourceRecord, ResourceSpec, SecretRedactor, SecretVaultArena, TelemetrySink,
+    compute_input_hash, diff_resource, needs_remote_read,
 };
 use vrealm_state::{
     AgeParty, FieldCipher, LocalFsBackend, ResourceIndex, ScopeDek, StateBackend, StateError,
@@ -248,6 +248,32 @@ pub struct VrealmEngine {
 }
 
 impl VrealmEngine {
+    /// Shares the engine's redactor for final error rendering, even after engine drop.
+    #[must_use]
+    pub fn secret_redactor(&self) -> Arc<SecretRedactor> {
+        Arc::clone(&self.host.redactor)
+    }
+
+    fn graph(&self) -> Result<ResourceGraph, EngineError> {
+        ResourceGraph::try_from_specs(self.all_specs()).map_err(|error| {
+            let scrub = |text: &str| self.host.scrub(text);
+            EngineError::Core(match error {
+                CoreError::DuplicateResource { fqn } => {
+                    CoreError::DuplicateResource { fqn: scrub(&fqn) }
+                }
+                CoreError::UnknownDependency { fqn, dependency } => CoreError::UnknownDependency {
+                    fqn: scrub(&fqn),
+                    dependency: scrub(&dependency),
+                },
+                CoreError::InvalidRef { fqn } => CoreError::InvalidRef { fqn: scrub(&fqn) },
+                CoreError::Cycle { cycle } => CoreError::Cycle {
+                    cycle: scrub(&cycle),
+                },
+                CoreError::UnknownSecret { id } => CoreError::UnknownSecret { id: scrub(&id) },
+            })
+        })
+    }
+
     /// Builds an engine and its shared host state.
     ///
     /// # Errors
@@ -329,8 +355,7 @@ impl VrealmEngine {
             .map_err(|error| EngineError::Load(self.host.scrub(&error.to_string())))?;
 
         self.registry = self.host.snapshot_registry();
-        let specs = self.all_specs();
-        let graph = ResourceGraph::try_from_specs(specs)?;
+        let graph = self.graph()?;
         let topology = LoadedTopology {
             resources: self.registry.keys().cloned().collect(),
             apply_order: graph
@@ -528,7 +553,7 @@ impl VrealmEngine {
             .lock()
             .expect("ephemerals poisoned")
             .clone();
-        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        let graph = self.graph()?;
         for fqn in graph.apply_order() {
             let Some(resource) = ephemerals.get(&fqn) else {
                 continue;
@@ -621,7 +646,7 @@ impl VrealmEngine {
             .iter()
             .map(|spec| (spec.fqn.clone(), spec.clone()))
             .collect();
-        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        let graph = self.graph()?;
         let order: Vec<String> = graph
             .apply_order()
             .into_iter()
@@ -640,9 +665,7 @@ impl VrealmEngine {
                     &scope.dek,
                 );
                 compared.inputs = cipher.comparison_json(&prior.inputs)?;
-                // Output envelopes bind their paths under /outputs.
-                compared.outputs =
-                    cipher.comparison_json(&json!({"outputs": prior.outputs}))?["outputs"].take();
+                compared.outputs = cipher.for_outputs().comparison_json(&prior.outputs)?;
                 Ok((fqn.clone(), compared))
             })
             .collect::<Result<_, StateError>>()?;
@@ -804,10 +827,7 @@ impl VrealmEngine {
                                 &scope.kid,
                                 &scope.dek,
                             );
-                            Ok(
-                                cipher.comparison_json(&json!({"outputs": storage}))?["outputs"]
-                                    .take(),
-                            )
+                            Ok(cipher.for_outputs().comparison_json(&storage)?)
                         }
                         Observation::Absent => Ok(absent.clone()),
                     }
@@ -956,10 +976,11 @@ impl VrealmEngine {
                     &prior.fqn,
                     &scope.kid,
                     &scope.dek,
-                );
+                )
+                .for_outputs();
                 Ok((
                     prior.fqn.clone(),
-                    open_output_handles(&self.host, &cipher, &prior.outputs, "/outputs")?,
+                    open_output_handles(&self.host, &cipher, &prior.outputs, "")?,
                 ))
             })
             .collect()
@@ -1306,13 +1327,10 @@ impl VrealmEngine {
                 .as_ref()
                 .and_then(|prior| prior.resolved_inputs.as_ref()),
         )?;
-        let prior_outputs = step
-            .prior
-            .as_ref()
-            .map(|prior| json!({"outputs": prior.outputs}));
+        let prior_outputs = step.prior.as_ref().map(|prior| &prior.outputs);
         let sealed_outputs = cipher
-            .seal_json(&json!({"outputs": output_storage}), prior_outputs.as_ref())?["outputs"]
-            .take();
+            .for_outputs()
+            .seal_json(&output_storage, prior_outputs)?;
 
         let now = now_unix();
         let mut record = ResourceRecord::new(spec, step.input_hash.as_str(), now);
@@ -1354,7 +1372,7 @@ impl VrealmEngine {
         let mut outputs = self.open_prior_outputs(priors.values())?;
         outputs.extend(self.ephemeral_outputs.clone());
 
-        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        let graph = self.graph()?;
         let order = graph.destroy_order();
 
         let mut report = DestroyReport::default();

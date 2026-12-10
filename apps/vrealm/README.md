@@ -88,6 +88,9 @@ when simultaneous local edits plan an update or replacement.
 
 ## Exit codes
 
+Final errors scrub registered engine secrets, including graph names and resource
+names in hook failures, before reaching stderr.
+
 - `0` — success.
 - `1` — a load, plan, apply, or state failure.
 - `2` — `drift --exit-code` found drift or a missing resource.
