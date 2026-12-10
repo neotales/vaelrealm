@@ -23,6 +23,8 @@ use vrealm_core::TelemetryEvent;
 use crate::convert::{host_to_json, json_to_host};
 use crate::host::RealmHostState;
 
+mod mssql;
+
 const NATIVE: &str = "vael:realm/sql";
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
@@ -35,6 +37,9 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
     let exec_state = Arc::clone(&state);
     let query_state = Arc::clone(&state);
     let role_password_state = Arc::clone(&state);
+    let mssql_exec = Arc::clone(&state);
+    let mssql_query = Arc::clone(&state);
+    let mssql_login = Arc::clone(&state);
     HostModule::new(NATIVE)
         .with_async_fn("pgExec", move |_ctx, args| {
             let state = Arc::clone(&exec_state);
@@ -47,6 +52,18 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
         .with_async_fn("pgSetRolePassword", move |_ctx, args| {
             let state = Arc::clone(&role_password_state);
             async move { dispatch_set_role_password(state.as_ref(), args).await }
+        })
+        .with_async_fn("mssqlExec", move |_ctx, args| {
+            let state = Arc::clone(&mssql_exec);
+            async move { mssql::dispatch(&state, false, args).await }
+        })
+        .with_async_fn("mssqlQuery", move |_ctx, args| {
+            let state = Arc::clone(&mssql_query);
+            async move { mssql::dispatch(&state, true, args).await }
+        })
+        .with_async_fn("mssqlLogin", move |_ctx, args| {
+            let state = Arc::clone(&mssql_login);
+            async move { mssql::login(&state, args).await }
         })
         .with_esm_wrapper(ESM_WRAPPER)
 }
@@ -396,5 +413,8 @@ export const sql = {
     pgExec: (conn, query, params) => native.pgExec(conn, query, params),
     pgQuery: (conn, query, params) => native.pgQuery(conn, query, params),
     pgSetRolePassword: (conn, roleName, password) => native.pgSetRolePassword(conn, roleName, password),
+    mssqlExec: (conn, query, params) => native.mssqlExec(conn, query, params),
+    mssqlQuery: (conn, query, params) => native.mssqlQuery(conn, query, params),
+    mssqlLogin: (conn, name, password, create) => native.mssqlLogin(conn, name, password, create),
 };
 "#;

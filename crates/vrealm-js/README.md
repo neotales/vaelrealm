@@ -1,6 +1,6 @@
 # vrealm-js
 
-The Vaelrealm runtime layer. It embeds `vaeljs-lite-core` (QuickJS) and exposes five
+The Vaelrealm runtime layer. It embeds `vaeljs-lite-core` (QuickJS) and exposes six
 `vael:*` host modules that JavaScript resources use, plus the two-phase engine that
 plans and applies them.
 
@@ -11,7 +11,8 @@ plans and applies them.
 | `vael:realm` | `realm.resource`, `realm.ephemeral`, `realm.secret`, `realm.ephemeralSecret`, `realm.ref`, `realm.export`, `realm.fromState`, `realm.telemetry` | in-process plan state, `SecretVaultArena`, `TelemetrySink` |
 | `vael:realm/http` | `http.request`, `http.get`, `http.post`, `http.put`, `http.patch`, `http.del` | `reqwest` + `neotales-resilience(-http)` |
 | `vael:realm/docker` | `docker.listContainers`, `inspectContainer`, `createContainer`, `startContainer`, `stopContainer`, `removeContainer`, `listNetworks`, `createNetwork`, `removeNetwork`, `listVolumes`, `inspectVolume`, `createVolume`, `removeVolume`, `pullImage` | `neotales-docker` |
-| `vael:realm/sql` | `sql.pgExec`, `sql.pgQuery`, `sql.pgSetRolePassword` | `neotales-dbapi-postgres` |
+| `vael:realm/sql` | `sql.pgExec`, `sql.pgQuery`, `sql.pgSetRolePassword`, `sql.mssqlExec`, `sql.mssqlQuery`, `sql.mssqlLogin` | `neotales-dbapi-postgres`, `neotales-dbapi-mssql` |
+| `vael:realm/runner` | `runner.local`, `runner.ssh` | Tokio processes, `neotales-ssh` |
 | `vael:realm/vault` | `vault.getUri`, `vault.fromEnv`, `vault.awsFromEnv`, `vault.azureFromEnv` | `neotales-vaults` |
 
 Secret inputs registered with the vault/secret helpers stay in Rust. JavaScript sees opaque
@@ -25,8 +26,15 @@ options), while preserving explicit nulls and null array slots. This matches
 `JSON.stringify` semantics; older builds serialized undefined members as null.
 
 Rust enforces the execution phase: load denies HTTP/Docker/SQL transport;
-plan/drift (including apply's preliminary reads) deny mutations. SQL queries run
-in PostgreSQL read-only transactions. Apply and destroy explicitly enable mutations.
+plan/drift (including apply's preliminary reads) deny mutations. PostgreSQL queries run
+in read-only transactions. SQL Server queries use a conservative SELECT grammar
+because its driver cannot supply read-only transactions (see
+[`providers/mssql`](../../providers/mssql/README.md)).
+Runners require `readOnly: true` during plan and are always denied during load.
+This flag asserts intent, not OS sandboxing. Outputs are redacted and bounded
+to 4 MiB per stream; deadlines default to 60s. See
+[`providers/runner`](../../providers/runner/README.md) for lifecycle and cleanup limits.
+Apply and destroy explicitly enable mutations.
 Secret handles are unpredictable arena-scoped capabilities whose persistence class
 cannot be changed by relabeling their JSON markers.
 
