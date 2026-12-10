@@ -16,7 +16,8 @@ export function schema(fqn: string, props: SchemaProps) {
     },
     async read({ inputs }) {
       const r = await sql.pgQuery(inputs.conn, "SELECT schema_owner FROM information_schema.schemata WHERE schema_name = $1", [inputs.name]);
-      if (!r.rows.length) return { exists: false };
+      if (!r.rows.length)
+        return { exists: false };
       const owner = String(r.rows[0].schema_owner);
       return { exists: true, outputs: { name: inputs.name, owner }, observedInputs: { owner } };
     },

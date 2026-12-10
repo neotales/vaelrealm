@@ -17,9 +17,11 @@ export function aclPolicy(fqn: string, props: AclPolicyProps) {
     create: ({ inputs }) => write(inputs),
     update: ({ inputs }) => write(inputs),
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(p), { method: "GET", headers: { Accept: "application/json" } });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       // Observe only declared policy keys, never unrelated response metadata.
       const data = object(response.json);
       const policy = Object.fromEntries(Object.keys(p.policy).map((key) => [key, data[key]]));

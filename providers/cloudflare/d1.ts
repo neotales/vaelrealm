@@ -7,7 +7,8 @@ interface State { uuid: string; name: string }
 const path = (p: D1DatabaseProps) => `/accounts/${encodeURIComponent(p.accountId)}/d1/database`;
 function outputs(json: unknown): State {
   const db = result<State>(json);
-  if (!db?.uuid || !db.name) throw new Error("D1 response missing database identity");
+  if (!db?.uuid || !db.name)
+    throw new Error("D1 response missing database identity");
   return { uuid: db.uuid, name: db.name };
 }
 
@@ -19,13 +20,16 @@ export function d1Database(fqn: string, props: D1DatabaseProps) {
       const r = await request(inputs, path(inputs), { method: "POST", json: { name: inputs.name } }); return { outputs: outputs(r.json) };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(inputs, `${path(inputs)}/${encodeURIComponent(state.uuid)}`);
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const db = outputs(r.json); return { exists: true, outputs: db, observedInputs: { name: db.name } };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, `${path(inputs)}/${encodeURIComponent(state.uuid)}`, { method: "DELETE" });
+      if (state)
+        await request(inputs, `${path(inputs)}/${encodeURIComponent(state.uuid)}`, { method: "DELETE" });
     },
   });
 }

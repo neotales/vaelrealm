@@ -17,10 +17,12 @@ export function workerScript(fqn: string, props: WorkerScriptProps) {
     create: ({ inputs }) => put(inputs),
     async read({ inputs }) {
       const r = await request(inputs, path(inputs));
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       // This endpoint returns source text, not the normal Cloudflare result envelope.
       const contentType = r.headers["content-type"] ?? "";
-      if (contentType.includes("multipart/")) throw new Error("Module Worker encountered; this provider supports legacy script syntax only");
+      if (contentType.includes("multipart/"))
+        throw new Error("Module Worker encountered; this provider supports legacy script syntax only");
       return { exists: true, outputs: { scriptName: inputs.scriptName }, observedInputs: { script: r.text } };
     },
     update: ({ inputs }) => put(inputs),

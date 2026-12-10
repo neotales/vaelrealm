@@ -13,7 +13,8 @@ export function volume(fqn: string, props: VolumeProps) {
       return found ? { exists: true, outputs: { name: inputs.name } } : { exists: false };
     },
     async delete({ inputs, state }) {
-      if (state) await docker.removeVolume(state.name, { host: inputs.host });
+      if (state)
+        await docker.removeVolume(state.name, { host: inputs.host });
     },
   });
 }

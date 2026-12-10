@@ -27,7 +27,8 @@ export function application(fqn: string, props: ApplicationProps) {
       return { outputs: { id: identifier(r.json, "appId") } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(
         inputs,
         `${collection(inputs)}/${encodeURIComponent(state.id)}`,

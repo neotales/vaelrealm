@@ -28,7 +28,8 @@ export const http = {
   request(options: HttpRequestOptions): Promise<HttpResponse> {
     requests.push(options);
     const next = responses.shift();
-    if (!next) throw new Error("Unexpected HTTP request");
+    if (!next)
+      throw new Error("Unexpected HTTP request");
     const status = next.status ?? 200;
     return Promise.resolve({
       status,

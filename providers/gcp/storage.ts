@@ -7,7 +7,8 @@ interface State { name: string; location: string; labels: Record<string, string>
 const path = (p: StorageBucketProps) => `/storage/v1/b/${encodeURIComponent(p.name)}`;
 function outputs(json: unknown): State {
   const bucket = json as State;
-  if (!bucket?.name) throw new Error("GCS response missing bucket name");
+  if (!bucket?.name)
+    throw new Error("GCS response missing bucket name");
   return { name: bucket.name, location: bucket.location, labels: bucket.labels ?? {} };
 }
 /** Manage a GCS bucket and labels. Location changes replace; nonempty buckets cannot be deleted. */
@@ -19,13 +20,15 @@ export function storageBucket(fqn: string, props: StorageBucketProps) {
       return { outputs: outputs(r.json) };
     },
     async read({ inputs }) {
-      const r = await request(inputs, "storage", path(inputs)); if (r.status === 404) return { exists: false };
+      const r = await request(inputs, "storage", path(inputs)); if (r.status === 404)
+        return { exists: false };
       const state = outputs(r.json);
       return { exists: true, outputs: state, observedInputs: { ...(inputs.location !== undefined ? { location: state.location } : {}), ...(inputs.labels !== undefined ? { labels: state.labels } : {}) } };
     },
     async update({ inputs, state }) {
       if (inputs.labels === undefined) {
-        if (!state) throw new Error("GCS update requires state");
+        if (!state)
+          throw new Error("GCS update requires state");
         return { outputs: state };
       }
       const labels = { ...Object.fromEntries(Object.keys(state?.labels ?? {}).map((key) => [key, null])), ...inputs.labels };

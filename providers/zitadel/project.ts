@@ -24,9 +24,11 @@ export function project(fqn: string, props: ProjectProps) {
       return { outputs: { id: identifier(r.json, "id"), name: inputs.name } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(inputs, path(state));
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const name = (r.json as { project?: { name?: string } })?.project?.name;
       if (typeof name !== "string") {
         throw new Error("ZITADEL_RESPONSE: missing project name");
@@ -38,12 +40,14 @@ export function project(fqn: string, props: ProjectProps) {
       };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("ZITADEL_STATE: missing identifier");
+      if (!state)
+        throw new Error("ZITADEL_STATE: missing identifier");
       await request(inputs, path(state), "PUT", { name: inputs.name });
       return { outputs: { id: state.id, name: inputs.name } };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, path(state), "DELETE");
+      if (state)
+        await request(inputs, path(state), "DELETE");
     },
   });
 }

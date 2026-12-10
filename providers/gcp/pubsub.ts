@@ -10,7 +10,8 @@ const root = (p: GcpConfig) => `/v1/projects/${encodeURIComponent(p.project)}`;
 const topicName = (p: PubsubSubscriptionProps) => p.topic.startsWith("projects/") ? p.topic : `projects/${p.project}/topics/${p.topic}`;
 function named(json: unknown): TopicState {
   const name = (json as TopicState)?.name;
-  if (!name) throw new Error("Pub/Sub response missing name");
+  if (!name)
+    throw new Error("Pub/Sub response missing name");
   return { name };
 }
 
@@ -38,7 +39,8 @@ export function pubsubSubscription(fqn: string, props: PubsubSubscriptionProps) 
       const r = await request(inputs, "pubsub", path(inputs), { method: "PUT", json: { topic: topicName(inputs), ackDeadlineSeconds: inputs.ackDeadlineSeconds ?? 10 } }); return { outputs: outputs(r.json) };
     },
     async read({ inputs }) {
-      const r = await request(inputs, "pubsub", path(inputs)); if (r.status === 404) return { exists: false };
+      const r = await request(inputs, "pubsub", path(inputs)); if (r.status === 404)
+        return { exists: false };
       const state = outputs(r.json);
       return { exists: true, outputs: state, observedInputs: { topic: state.topic === topicName(inputs) ? inputs.topic : state.topic, ...(inputs.ackDeadlineSeconds !== undefined ? { ackDeadlineSeconds: state.ackDeadlineSeconds } : {}) } };
     },

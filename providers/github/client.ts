@@ -15,13 +15,15 @@ export async function request(auth: GithubAuth, path: string, opts: HttpRequestO
     headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     maxRetries: 0,
   });
-  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET"))) throw new Error(`GITHUB_HTTP: request failed (${response.status})`);
+  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET")))
+    throw new Error(`GITHUB_HTTP: request failed (${response.status})`);
   return response;
 }
 
 /** Validate the JSON object at the API boundary. */
 export function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("GITHUB_RESPONSE: expected an object");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("GITHUB_RESPONSE: expected an object");
   return value as Record<string, unknown>;
 }
 
@@ -39,25 +41,30 @@ export function declare<I extends GithubAuth>(fqn: string, inputs: I, spec: {
       return { outputs: spec.identity(response.json === null || response.json === undefined ? {} : object(response.json), inputs) };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(inputs, spec.path(inputs, state), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: spec.identity(data, inputs), observedInputs: spec.observe(data, inputs) };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("GITHUB_STATE: update requires state");
+      if (!state)
+        throw new Error("GITHUB_STATE: update requires state");
       await request(inputs, spec.path(inputs, state), { method: spec.updateMethod ?? "PATCH", json: spec.body(inputs) });
       return { outputs: state };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, spec.path(inputs, state), { method: "DELETE" });
+      if (state)
+        await request(inputs, spec.path(inputs, state), { method: "DELETE" });
     },
   });
 }
 
 /** Require a nonempty server-generated identifier. */
 export function id(value: unknown): string {
-  if ((typeof value !== "string" && typeof value !== "number") || String(value).length === 0) throw new Error("GITHUB_RESPONSE: missing identifier");
+  if ((typeof value !== "string" && typeof value !== "number") || String(value).length === 0)
+    throw new Error("GITHUB_RESPONSE: missing identifier");
   return String(value);
 }

@@ -29,12 +29,14 @@ export function organization(fqn: string, props: OrganizationProps) {
       };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(
         { ...inputs, organizationId: state.id },
         "/management/v1/orgs/me",
       );
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const org = (r.json as { org?: { id?: string; name?: string } })?.org;
       if (org?.id !== state.id || typeof org.name !== "string") {
         throw new Error("ZITADEL_RESPONSE: invalid organization");
@@ -46,7 +48,8 @@ export function organization(fqn: string, props: OrganizationProps) {
       };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("ZITADEL_STATE: missing identifier");
+      if (!state)
+        throw new Error("ZITADEL_STATE: missing identifier");
       await request(
         inputs,
         `/v2/organizations/${encodeURIComponent(state.id)}`,

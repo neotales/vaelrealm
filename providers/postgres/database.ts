@@ -16,12 +16,14 @@ export function database(fqn: string, props: DatabaseProps) {
     },
     async read({ inputs }) {
       const r = await sql.pgQuery(inputs.conn, "SELECT d.datname, r.rolname AS owner FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = $1", [inputs.name]);
-      if (!r.rows.length) return { exists: false };
+      if (!r.rows.length)
+        return { exists: false };
       const owner = String(r.rows[0].owner);
       return { exists: true, outputs: { name: inputs.name, owner }, observedInputs: { owner } };
     },
     async update({ inputs }) {
-      if (inputs.owner) await sql.pgExec(inputs.conn, `ALTER DATABASE ${quoteIdent(inputs.name)} OWNER TO ${quoteIdent(inputs.owner)}`);
+      if (inputs.owner)
+        await sql.pgExec(inputs.conn, `ALTER DATABASE ${quoteIdent(inputs.name)} OWNER TO ${quoteIdent(inputs.owner)}`);
       return { outputs: { name: inputs.name, owner: inputs.owner ?? inputs.conn.user } };
     },
     async delete({ inputs }) { await sql.pgExec(inputs.conn, `DROP DATABASE IF EXISTS ${quoteIdent(inputs.name)}`); },

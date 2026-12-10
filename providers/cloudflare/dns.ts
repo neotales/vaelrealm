@@ -20,20 +20,25 @@ export function dnsRecord(fqn: string, props: DnsProps) {
       return { outputs: result<DnsState>(res.json), etag: res.etag };
     },
     async read({ inputs, state, etag }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const res = await request(inputs, `${collection(inputs)}/${encodeURIComponent(state.id)}`, { ifNoneMatch: etag });
-      if (res.notModified || res.status === 304) return { exists: true, unchanged: true, etag: res.etag ?? etag };
-      if (res.status === 404) return { exists: false };
+      if (res.notModified || res.status === 304)
+        return { exists: true, unchanged: true, etag: res.etag ?? etag };
+      if (res.status === 404)
+        return { exists: false };
       const outputs = result<DnsState>(res.json);
       return { exists: true, outputs, observedInputs: payload(outputs), etag: res.etag };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("Cannot update DNS record without state");
+      if (!state)
+        throw new Error("Cannot update DNS record without state");
       const res = await request(inputs, `${collection(inputs)}/${encodeURIComponent(state.id)}`, { method: "PUT", json: payload(inputs) });
       return { outputs: result<DnsState>(res.json), etag: res.etag };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, `${collection(inputs)}/${encodeURIComponent(state.id)}`, { method: "DELETE" });
+      if (state)
+        await request(inputs, `${collection(inputs)}/${encodeURIComponent(state.id)}`, { method: "DELETE" });
     },
     async batchRead(items) {
       const output: Record<string, ReadResult<DnsProps, DnsState>> = {};
@@ -54,21 +59,29 @@ export function dnsRecord(fqn: string, props: DnsProps) {
         let page = 1;
         while (true) {
           const timeoutMs = deadline - Date.now();
-          if (timeoutMs <= 0) throw new Error("Cloudflare DNS pagination limit: batch deadline exceeded");
-          if (pagesRead >= MAX_BATCH_PAGES) throw new Error("Cloudflare DNS pagination limit: at most 100 pages per batch");
+          if (timeoutMs <= 0)
+            throw new Error("Cloudflare DNS pagination limit: batch deadline exceeded");
+          if (pagesRead >= MAX_BATCH_PAGES)
+            throw new Error("Cloudflare DNS pagination limit: at most 100 pages per batch");
           const res = await request(inputs, `${collection(inputs)}?per_page=100${page === 1 ? "" : `&page=${page}`}`, { timeoutMs });
           pagesRead++;
-          if (res.status === 404) break;
+          if (res.status === 404)
+            break;
           const records = result<DnsState[]>(res.json);
-          if (!Array.isArray(records)) throw new Error("Cloudflare DNS pagination limit: invalid record list");
-          if (records.length > MAX_BATCH_RECORDS - recordsRead) throw new Error("Cloudflare DNS pagination limit: at most 10000 records per batch");
+          if (!Array.isArray(records))
+            throw new Error("Cloudflare DNS pagination limit: invalid record list");
+          if (records.length > MAX_BATCH_RECORDS - recordsRead)
+            throw new Error("Cloudflare DNS pagination limit: at most 10000 records per batch");
           const info = (res.json as { result_info?: { total_pages?: number; total_count?: number } }).result_info;
           const pages = info?.total_pages ?? 1;
-          if (!Number.isSafeInteger(pages) || pages < 1 || pagesRead + Math.max(0, pages - page) > MAX_BATCH_PAGES) throw new Error("Cloudflare DNS pagination limit: advertised pages exceed batch budget");
-          if (info?.total_count !== undefined && (!Number.isSafeInteger(info.total_count) || info.total_count < 0 || info.total_count > MAX_BATCH_RECORDS)) throw new Error("Cloudflare DNS pagination limit: advertised records exceed batch budget");
+          if (!Number.isSafeInteger(pages) || pages < 1 || pagesRead + Math.max(0, pages - page) > MAX_BATCH_PAGES)
+            throw new Error("Cloudflare DNS pagination limit: advertised pages exceed batch budget");
+          if (info?.total_count !== undefined && (!Number.isSafeInteger(info.total_count) || info.total_count < 0 || info.total_count > MAX_BATCH_RECORDS))
+            throw new Error("Cloudflare DNS pagination limit: advertised records exceed batch budget");
           recordsRead += records.length;
           all.push(...records);
-          if (page >= pages) break;
+          if (page >= pages)
+            break;
           page++;
         }
         for (const item of group) {

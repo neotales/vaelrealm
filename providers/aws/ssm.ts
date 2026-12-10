@@ -16,13 +16,15 @@ export function ssmParameter(fqn: string, props: SsmParameterProps) {
     create: ({ inputs }) => put(inputs, false),
     async read({ inputs }) {
       const r = await jsonRequest(inputs, "ssm", "GetParameter", { Name: inputs.name, WithDecryption: false });
-      if (errorIs(r, "ParameterNotFound")) return { exists: false }; requireOk(r);
+      if (errorIs(r, "ParameterNotFound"))
+        return { exists: false }; requireOk(r);
       const parameter = (r.json as { Parameter: { Version: number } }).Parameter;
       return { exists: true, outputs: { name: inputs.name, version: parameter.Version } };
     },
     update: ({ inputs }) => put(inputs, true),
     async delete({ inputs }) {
-      const r = await jsonRequest(inputs, "ssm", "DeleteParameter", { Name: inputs.name }); if (!errorIs(r, "ParameterNotFound")) requireOk(r);
+      const r = await jsonRequest(inputs, "ssm", "DeleteParameter", { Name: inputs.name }); if (!errorIs(r, "ParameterNotFound"))
+        requireOk(r);
     },
   });
 }

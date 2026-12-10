@@ -38,7 +38,8 @@ export function record(fqn: string, props: RecordProps) {
     },
     async read({ inputs }) {
       const r = await request(inputs, key(inputs));
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const raw = (r.json as { node?: { value?: string } })?.node?.value;
       if (typeof raw !== "string") {
         throw new Error("COREDNS_RESPONSE: missing key value");

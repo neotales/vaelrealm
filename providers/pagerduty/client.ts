@@ -12,17 +12,20 @@ export async function request(p: PagerdutyAuth, path: string, opts: HttpRequestO
     ...opts, url: `${(p.baseUrl ?? "https://api.pagerduty.com").replace(/\/$/, "")}${path}`,
     headers: { Authorization: p.authorization, Accept: "application/vnd.pagerduty+json;version=2" }, maxRetries: 0,
   });
-  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET"))) throw new Error(`PAGERDUTY_HTTP: request failed (${response.status})`);
+  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET")))
+    throw new Error(`PAGERDUTY_HTTP: request failed (${response.status})`);
   return response;
 }
 /** Validate an object at the response boundary. */
 export function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PAGERDUTY_RESPONSE: expected object");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("PAGERDUTY_RESPONSE: expected object");
   return value as Record<string, unknown>;
 }
 function identity(value: unknown): State {
   const data = object(value);
-  if (typeof data.id !== "string" || !data.id || typeof data.name !== "string") throw new Error("PAGERDUTY_RESPONSE: missing identity");
+  if (typeof data.id !== "string" || !data.id || typeof data.name !== "string")
+    throw new Error("PAGERDUTY_RESPONSE: missing identity");
   return { id: data.id, name: data.name };
 }
 /** Internal enveloped REST lifecycle; outputs exclude integration credentials. */
@@ -35,19 +38,23 @@ export function declare<I extends PagerdutyAuth>(fqn: string, props: I, kind: st
       return { outputs: identity(object(response.json)[envelope]) };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(inputs, path(state), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(object(response.json)[envelope]);
       return { exists: true, outputs: identity(data), observedInputs: observe(data, inputs) };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("PAGERDUTY_STATE: update requires state");
+      if (!state)
+        throw new Error("PAGERDUTY_STATE: update requires state");
       const response = await request(inputs, path(state), { method: "PUT", json: { [envelope]: body(inputs) } });
       return { outputs: identity(object(response.json)[envelope]) };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, path(state), { method: "DELETE" });
+      if (state)
+        await request(inputs, path(state), { method: "DELETE" });
     },
   });
 }

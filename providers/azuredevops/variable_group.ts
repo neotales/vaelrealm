@@ -20,19 +20,23 @@ export function variableGroup(fqn: string, props: VariableGroupProps) {
       return { outputs: { id: id(data.id), name: id(data.name) } };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, `/${encodeURIComponent(p.projectId)}/_apis/distributedtask/variablegroups/${encodeURIComponent(state.id)}`, { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: { id: id(data.id), name: id(data.name) }, observedInputs: { name: id(data.name), description: data.description as string ?? "" } };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("AZUREDEVOPS_STATE: update requires state");
+      if (!state)
+        throw new Error("AZUREDEVOPS_STATE: update requires state");
       const data = object((await request(p, `/_apis/distributedtask/variablegroups/${encodeURIComponent(state.id)}`, { method: "PUT", json: body(p) })).json);
       return { outputs: { id: id(data.id), name: id(data.name) } };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, `/_apis/distributedtask/variablegroups/${encodeURIComponent(state.id)}?projectIds=${encodeURIComponent(p.projectId)}`, { method: "DELETE" });
+      if (state)
+        await request(p, `/_apis/distributedtask/variablegroups/${encodeURIComponent(state.id)}?projectIds=${encodeURIComponent(p.projectId)}`, { method: "DELETE" });
     },
   });
 }

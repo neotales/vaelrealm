@@ -11,17 +11,20 @@ export async function request(p: AzureDevopsAuth, path: string, opts: HttpReques
     ...opts, url: `${base.replace(/\/$/, "")}${path}${path.includes("?") ? "&" : "?"}api-version=7.1`,
     auth: { type: "basic", username: "", password: p.pat }, maxRetries: 0,
   });
-  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET"))) throw new Error(`AZUREDEVOPS_HTTP: request failed (${response.status})`);
+  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET")))
+    throw new Error(`AZUREDEVOPS_HTTP: request failed (${response.status})`);
   return response;
 }
 /** Validate an API JSON object. */
 export function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AZUREDEVOPS_RESPONSE: expected object");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("AZUREDEVOPS_RESPONSE: expected object");
   return value as Record<string, unknown>;
 }
 /** Require a resource identifier without echoing invalid input. */
 export function id(value: unknown): string {
-  if ((typeof value !== "string" && typeof value !== "number") || !String(value)) throw new Error("AZUREDEVOPS_RESPONSE: missing identifier");
+  if ((typeof value !== "string" && typeof value !== "number") || !String(value))
+    throw new Error("AZUREDEVOPS_RESPONSE: missing identifier");
   return String(value);
 }
 /** Poll an asynchronous project operation, bounded to 60 GETs. Failure may leave remote changes. */
@@ -31,8 +34,10 @@ export async function finishOperation(p: AzureDevopsAuth, value: unknown) {
   for (let attempt = 0; attempt < 60; attempt++) {
     const response = await request(p, `/_apis/operations/${encodeURIComponent(operationId)}`, { method: "GET" });
     const status = object(response.json).status;
-    if (status === "succeeded") return;
-    if (status === "failed" || status === "cancelled") throw new Error("AZUREDEVOPS_OPERATION: project operation failed");
+    if (status === "succeeded")
+      return;
+    if (status === "failed" || status === "cancelled")
+      throw new Error("AZUREDEVOPS_OPERATION: project operation failed");
   }
   throw new Error("AZUREDEVOPS_OPERATION: polling limit reached; reconcile remote project before retrying");
 }

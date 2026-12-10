@@ -17,13 +17,16 @@ export function dnsNameservers(fqn: string, props: DnsNameserversProps) {
     create: ({ inputs }) => write(inputs),
     update: ({ inputs }) => write(inputs),
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(p), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       return { exists: true, outputs: { id: p.tailnet }, observedInputs: { dns: nameservers(response.json) } };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, path(p), { method: "POST", json: { dns: [] } });
+      if (state)
+        await request(p, path(p), { method: "POST", json: { dns: [] } });
     },
   });
 }

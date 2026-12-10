@@ -21,7 +21,8 @@ export function branchProtection(fqn: string, props: BranchProtectionProps) {
       const reviews = data.required_pull_request_reviews ? object(data.required_pull_request_reviews) : null;
       const restrictions = data.restrictions ? object(data.restrictions) : null;
       const names = (value: unknown, key: string) => {
-        if (!Array.isArray(value)) throw new Error("GITHUB_RESPONSE: expected restriction list");
+        if (!Array.isArray(value))
+          throw new Error("GITHUB_RESPONSE: expected restriction list");
         return value.map((entry) => String(object(entry)[key]));
       };
       return {

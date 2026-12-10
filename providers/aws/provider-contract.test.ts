@@ -36,7 +36,8 @@ async function fixture(file: string, handler: (request: Record<string, unknown>)
   (globalThis as unknown as Record<string, unknown>)[id] = host;
   const cache = new Map<string, string>();
   async function moduleUrl(url: URL): Promise<string> {
-    const cached = cache.get(url.href); if (cached) return cached;
+    const cached = cache.get(url.href); if (cached)
+      return cached;
     let source = await readFile(url, "utf8");
     const paths = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
     for (const path of new Set(paths)) {
@@ -44,7 +45,8 @@ async function fixture(file: string, handler: (request: Record<string, unknown>)
       if (path.startsWith("vael:realm")) {
         const name = path === "vael:realm" ? "realm" : path.split("/").pop();
         replacement = `data:text/javascript;base64,${Buffer.from(`export const ${name} = globalThis[${JSON.stringify(id)}].${name};`).toString("base64")}`;
-      } else if (path.startsWith(".")) replacement = await moduleUrl(new URL(path, url));
+      } else if (path.startsWith("."))
+        replacement = await moduleUrl(new URL(path, url));
       else continue;
       source = source.split(`from "${path}"`).join(`from "${replacement}"`);
     }

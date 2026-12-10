@@ -10,7 +10,8 @@ export interface DynamoTableProps extends AwsConfig {
 interface State { name: string; arn: string; status: string }
 function outputs(json: unknown): State {
   const table = (json as { TableDescription?: Record<string, string>; Table?: Record<string, string> }).TableDescription ?? (json as { Table: Record<string, string> }).Table;
-  if (!table?.TableArn || !table.TableName) throw new Error("DynamoDB response missing table identity");
+  if (!table?.TableArn || !table.TableName)
+    throw new Error("DynamoDB response missing table identity");
   return { name: table.TableName, arn: table.TableArn, status: table.TableStatus };
 }
 /** PAY_PER_REQUEST table. DescribeTable uses POST and is blocked during plan/drift. Schema changes replace. */
@@ -23,12 +24,14 @@ export function dynamoTable(fqn: string, props: DynamoTableProps) {
     },
     async read({ inputs }) {
       const r = await jsonRequest(inputs, "dynamodb", "DescribeTable", { TableName: inputs.name });
-      if (errorIs(r, "ResourceNotFoundException")) return { exists: false }; requireOk(r);
+      if (errorIs(r, "ResourceNotFoundException"))
+        return { exists: false }; requireOk(r);
       const table = (r.json as { Table: { AttributeDefinitions: DynamoTableProps["attributeDefinitions"]; KeySchema: DynamoTableProps["keySchema"] } }).Table;
       return { exists: true, outputs: outputs(r.json), observedInputs: { attributeDefinitions: table.AttributeDefinitions, keySchema: table.KeySchema } };
     },
     async delete({ inputs }) {
-      const r = await jsonRequest(inputs, "dynamodb", "DeleteTable", { TableName: inputs.name }); if (!errorIs(r, "ResourceNotFoundException")) requireOk(r);
+      const r = await jsonRequest(inputs, "dynamodb", "DeleteTable", { TableName: inputs.name }); if (!errorIs(r, "ResourceNotFoundException"))
+        requireOk(r);
     },
   });
 }

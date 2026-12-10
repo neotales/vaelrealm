@@ -26,16 +26,20 @@ export function container(fqn: string, props: ContainerProps) {
     },
     async read({ inputs, state }) {
       const found = await docker.inspectContainer(state?.id ?? inputs.name, { host: inputs.host });
-      if (!found) return { exists: false };
+      if (!found)
+        return { exists: false };
       const status = found.State as Record<string, unknown> | undefined;
       return { exists: true, outputs: { id: String(found.Id ?? found.ID ?? state?.id ?? inputs.name), running: status?.Running === true } };
     },
     async delete({ inputs, state }) {
-      if (!state) return;
+      if (!state)
+        return;
       const found = await docker.inspectContainer(state.id, { host: inputs.host });
-      if (!found) return;
+      if (!found)
+        return;
       const status = found.State as Record<string, unknown> | undefined;
-      if (status?.Running === true) await docker.stopContainer(state.id, { host: inputs.host });
+      if (status?.Running === true)
+        await docker.stopContainer(state.id, { host: inputs.host });
       await docker.removeContainer(state.id, { host: inputs.host });
     },
   });

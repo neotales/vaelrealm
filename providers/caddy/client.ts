@@ -59,7 +59,8 @@ export function declare<P extends CaddyProps>(
     },
     async read({ inputs }) {
       const r = await request(inputs, path(inputs));
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       if (!r.json || typeof r.json !== "object" || Array.isArray(r.json)) {
         throw new Error("CADDY_RESPONSE: expected config object");
       }
@@ -67,7 +68,8 @@ export function declare<P extends CaddyProps>(
       if (config["@id"] !== inputs.id) {
         throw new Error("CADDY_RESPONSE: unexpected config identifier");
       }
-      if (inputs.config["@id"] === undefined) delete config["@id"];
+      if (inputs.config["@id"] === undefined)
+        delete config["@id"];
       return {
         exists: true,
         outputs: { id: inputs.id, config },

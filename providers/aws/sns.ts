@@ -13,18 +13,21 @@ export function snsTopic(fqn: string, props: SnsTopicProps) {
     async create({ inputs }) {
       const r = await queryRequest(inputs, "sns", "CreateTopic", { Name: inputs.name }); requireOk(r);
       const topicArn = xmlValue(r.text, "TopicArn");
-      if (!topicArn) throw new Error("SNS response missing topic ARN");
+      if (!topicArn)
+        throw new Error("SNS response missing topic ARN");
       return { outputs: { name: inputs.name, arn: topicArn } };
     },
     async read({ inputs, state }) {
       const topicArn = state?.arn ?? arn(inputs);
       const r = await queryRequest(inputs, "sns", "GetTopicAttributes", { TopicArn: topicArn }, true);
-      if (errorIs(r, "NotFound")) return { exists: false }; requireOk(r);
+      if (errorIs(r, "NotFound"))
+        return { exists: false }; requireOk(r);
       return { exists: true, outputs: { name: inputs.name, arn: topicArn } };
     },
     async delete({ inputs, state }) {
       const r = await queryRequest(inputs, "sns", "DeleteTopic", { TopicArn: state?.arn ?? arn(inputs) });
-      if (!errorIs(r, "NotFound")) requireOk(r);
+      if (!errorIs(r, "NotFound"))
+        requireOk(r);
     },
   });
 }

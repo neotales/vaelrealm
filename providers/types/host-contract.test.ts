@@ -5,7 +5,8 @@ import type { EphemeralSecretRef, SecretRef } from "vael:realm";
 import { vault } from "vael:realm/vault";
 
 function assert(condition: boolean): asserts condition {
-  if (!condition) throw new Error("embedded host contract mismatch");
+  if (!condition)
+    throw new Error("embedded host contract mismatch");
 }
 
 const aws: { accessKeyId: string; secretAccessKey: SecretRef; sessionToken: EphemeralSecretRef | null } = vault.awsFromEnv();

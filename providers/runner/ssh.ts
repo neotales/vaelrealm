@@ -26,9 +26,11 @@ export function sshExec(fqn: string, props: SshExecProps) {
       return { outputs: inputs.readCmd ? checked(await runner.ssh(options(inputs, inputs.readCmd, true))) : result };
     },
     async read({ inputs }) {
-      if (!inputs.readCmd) return { exists: true, unchanged: true };
+      if (!inputs.readCmd)
+        return { exists: true, unchanged: true };
       const result = await runner.ssh(options(inputs, inputs.readCmd, true));
-      if (result.exitCode === 1) return { exists: false };
+      if (result.exitCode === 1)
+        return { exists: false };
       return { exists: true, outputs: checked(result) };
     },
     async update({ inputs }) {
@@ -36,7 +38,8 @@ export function sshExec(fqn: string, props: SshExecProps) {
       return { outputs: inputs.readCmd ? checked(await runner.ssh(options(inputs, inputs.readCmd, true))) : result };
     },
     async delete({ inputs }) {
-      if (inputs.deleteCmd) checked(await runner.ssh(options(inputs, inputs.deleteCmd, false)));
+      if (inputs.deleteCmd)
+        checked(await runner.ssh(options(inputs, inputs.deleteCmd, false)));
     },
   });
 }

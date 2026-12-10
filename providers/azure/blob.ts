@@ -16,7 +16,8 @@ export function blobContainer(fqn: string, props: BlobContainerProps) {
     },
     async read({ inputs }) {
       const r = await request(inputs, "blob", `${path(inputs)}&comp=metadata`);
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       return { exists: true, outputs: { name: inputs.name }, etag: r.etag };
     },
     async delete({ inputs }) { await request(inputs, "blob", path(inputs), { method: "DELETE" }); },

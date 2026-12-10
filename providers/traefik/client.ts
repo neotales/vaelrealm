@@ -114,7 +114,8 @@ export function declare(
   };
   const loadDocument = async (p: TraefikProps) => {
     const r = await request(p, p.backend.url);
-    if (r.status === 404) return {};
+    if (r.status === 404)
+      return {};
     return object(r.json);
   };
   const write = async (p: TraefikProps, remove = false) => {
@@ -125,7 +126,8 @@ export function declare(
         ? {}
         : object(httpConfig[section]);
       const next = { ...entries };
-      if (remove) delete next[p.name];
+      if (remove)
+        delete next[p.name];
       else next[p.name] = p.config;
       await request(p, p.backend.url, "PUT", {
         ...doc,
@@ -161,7 +163,8 @@ export function declare(
           | Document
           | undefined;
         const config = entries?.[inputs.name];
-        if (config === undefined) return { exists: false };
+        if (config === undefined)
+          return { exists: false };
         return {
           exists: true,
           outputs: { name: inputs.name, config: object(config) },
@@ -169,7 +172,8 @@ export function declare(
         };
       }
       const r = await request(inputs, `${kvUrl(inputs)}?recursive=true`);
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       // KV canonicalizes field casing/scalar types; compare encoded leaves, not raw JSON.
       const actual: Record<string, string> = {};
       const walk = (

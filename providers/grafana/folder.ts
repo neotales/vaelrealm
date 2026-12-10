@@ -18,18 +18,22 @@ export function folder(fqn: string, props: FolderProps) {
       return { outputs: stateOf((await request(p, "/api/folders", { method: "POST", json: { uid: p.uid, title: p.title } })).json) };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(p), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const outputs = stateOf(response.json);
       return { exists: true, outputs, observedInputs: { uid: outputs.uid, title: outputs.title } };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("GRAFANA_STATE: update requires state");
+      if (!state)
+        throw new Error("GRAFANA_STATE: update requires state");
       return { outputs: stateOf((await request(p, path(p), { method: "PUT", json: { title: p.title, version: state.version, overwrite: false } })).json) };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, path(p), { method: "DELETE" });
+      if (state)
+        await request(p, path(p), { method: "DELETE" });
     },
   });
 }

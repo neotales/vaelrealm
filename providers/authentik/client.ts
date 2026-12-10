@@ -55,21 +55,25 @@ export function declare(
       return { outputs: { id: String(id) } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(inputs, path(state));
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       // Do not persist API responses: OAuth provider responses can contain secrets.
       return { exists: true, outputs: state };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("AUTHENTIK_STATE: missing identifier");
+      if (!state)
+        throw new Error("AUTHENTIK_STATE: missing identifier");
       const r = await request(inputs, path(state), "PATCH", inputs.properties);
       const id = (r.json as Record<string, unknown> | null)?.[idField] ??
         state.id;
       return { outputs: { id: String(id) } };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, path(state), "DELETE");
+      if (state)
+        await request(inputs, path(state), "DELETE");
     },
   });
 }

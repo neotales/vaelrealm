@@ -20,20 +20,24 @@ export function project(fqn: string, props: ProjectProps) {
       return { outputs: stateOf(response.json) };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(state), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: stateOf(data), observedInputs: {
         name: text(data.name), organization_slug: data.organization_slug as string, region: data.region as string,
       } };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("SUPABASE_STATE: update requires state");
+      if (!state)
+        throw new Error("SUPABASE_STATE: update requires state");
       return { outputs: stateOf((await request(p, path(state), { method: "PATCH", json: { name: p.name } })).json) };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, path(state), { method: "DELETE" });
+      if (state)
+        await request(p, path(state), { method: "DELETE" });
     },
   });
 }

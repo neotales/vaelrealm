@@ -9,7 +9,8 @@ import { declaration, requests, responses } from "./mock.ts";
 import type { ResourceContext } from "vael:realm";
 
 function assert(value: unknown, message: string): asserts value {
-  if (!value) throw new Error(message);
+  if (!value)
+    throw new Error(message);
 }
 function context<I, S>(
   inputs: I,

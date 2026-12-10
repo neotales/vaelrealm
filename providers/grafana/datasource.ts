@@ -23,7 +23,8 @@ const stateOf = (value: unknown): State => {
 /** Manage a data source. Secret values are write-only and not drift-readable. */
 export function datasource(fqn: string, props: DatasourceProps) {
   const url = new URL(props.url);
-  if (url.username || url.password) throw new Error("GRAFANA_INPUT: credentials belong in secureJsonData");
+  if (url.username || url.password)
+    throw new Error("GRAFANA_INPUT: credentials belong in secureJsonData");
   return realm.resource<DatasourceProps, State>(fqn, {
     type: "grafana.datasource", inputs: props, replaceOnChange: ["baseUrl", "uid", "type"],
     async create({ inputs: p }) {
@@ -31,9 +32,11 @@ export function datasource(fqn: string, props: DatasourceProps) {
       return { outputs: stateOf(data.datasource) };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(p), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: stateOf(data), observedInputs: {
         uid: uid(data.uid), name: uid(data.name), type: uid(data.type),
@@ -43,12 +46,14 @@ export function datasource(fqn: string, props: DatasourceProps) {
       } };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("GRAFANA_STATE: update requires state");
+      if (!state)
+        throw new Error("GRAFANA_STATE: update requires state");
       const data = object((await request(p, path(p), { method: "PUT", json: body(p) })).json);
       return { outputs: stateOf(data.datasource) };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, path(p), { method: "DELETE" });
+      if (state)
+        await request(p, path(p), { method: "DELETE" });
     },
   });
 }

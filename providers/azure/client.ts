@@ -13,16 +13,20 @@ type Service = "blob" | "queue" | "keyvault";
 
 /** Append Floci's path routing only for exact loopback origins. Never rewrite production hosts or TLS. */
 export function endpoint(config: AzureConfig, service: Service): string {
-  if (!/^[a-zA-Z0-9-]+$/.test(config.accountName)) throw new Error("Invalid Azure account name");
+  if (!/^[a-zA-Z0-9-]+$/.test(config.accountName))
+    throw new Error("Invalid Azure account name");
   const base = (config.endpointUrl ?? "http://127.0.0.1:4577").replace(/\/+$/, "");
   const loopback = /^(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)(\/[^?#]*)?$/.exec(base);
   const route = `${config.accountName}${service === "blob" ? "" : `-${service}`}`;
   if (loopback) {
-    if (!loopback[2]) return `${base}/${route}`;
-    if (loopback[2] !== `/${route}`) throw new Error("Azure loopback endpoint has an incompatible service path");
+    if (!loopback[2])
+      return `${base}/${route}`;
+    if (loopback[2] !== `/${route}`)
+      throw new Error("Azure loopback endpoint has an incompatible service path");
     return base;
   }
-  if (!/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(base) || !config.token) throw new Error("Production Azure endpoints require HTTPS and a token");
+  if (!/^https:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(base) || !config.token)
+    throw new Error("Production Azure endpoints require HTTPS and a token");
   return base;
 }
 
@@ -35,6 +39,7 @@ export async function request(config: AzureConfig, service: Service, path: strin
     headers: { "x-ms-version": "2021-12-02", "x-ms-date": new Date().toUTCString(), ...options.headers },
   });
   const absent = r.status === 404 && ["GET", "HEAD", "DELETE"].includes(options.method ?? "GET");
-  if (!r.ok && !absent) throw new Error(`Azure API request failed (${r.status})`);
+  if (!r.ok && !absent)
+    throw new Error(`Azure API request failed (${r.status})`);
   return r;
 }

@@ -65,19 +65,22 @@ export function declare(
       return { outputs: { id: identifier(response.json) } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(inputs, path(state), "GET");
       return response.status === 404
         ? { exists: false }
         : { exists: true, outputs: { id: state.id } };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("AZUREAD_STATE: missing object identifier");
+      if (!state)
+        throw new Error("AZUREAD_STATE: missing object identifier");
       await request(inputs, path(state), "PATCH", inputs.properties);
       return { outputs: { id: state.id } };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, path(state), "DELETE");
+      if (state)
+        await request(inputs, path(state), "DELETE");
     },
   });
 }

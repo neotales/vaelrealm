@@ -2,6 +2,10 @@
 
 Default branch is `dev`. Do not create `main` or `master`.
 
+## TypeScript style
+
+Do not write single-line `if (...) <statement>` in TypeScript; place the body on the next line.
+
 ## Gates
 
 Run these before committing:

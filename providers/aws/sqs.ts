@@ -12,10 +12,12 @@ function attributes(values: Record<string, string> = {}) {
 }
 async function getUrl(p: SqsQueueProps): Promise<string | null> {
   const r = await queryRequest(p, "sqs", "GetQueueUrl", { QueueName: p.name }, true);
-  if (missing(r)) return null;
+  if (missing(r))
+    return null;
   requireOk(r);
   const url = xmlValue(r.text, "QueueUrl");
-  if (!url) throw new Error("SQS response missing queue URL");
+  if (!url)
+    throw new Error("SQS response missing queue URL");
   return url;
 }
 
@@ -26,30 +28,38 @@ export function sqsQueue(fqn: string, props: SqsQueueProps) {
     async create({ inputs }) {
       const r = await queryRequest(inputs, "sqs", "CreateQueue", { QueueName: inputs.name, ...attributes(inputs.attributes) }); requireOk(r);
       const queueUrl = xmlValue(r.text, "QueueUrl");
-      if (!queueUrl) throw new Error("SQS response missing queue URL");
+      if (!queueUrl)
+        throw new Error("SQS response missing queue URL");
       return { outputs: { name: inputs.name, queueUrl, attributes: inputs.attributes } };
     },
     async read({ inputs }) {
-      const queueUrl = await getUrl(inputs); if (!queueUrl) return { exists: false };
+      const queueUrl = await getUrl(inputs); if (!queueUrl)
+        return { exists: false };
       const r = await queryRequest(inputs, "sqs", "GetQueueAttributes", { QueueUrl: queueUrl, "AttributeName.1": "All" }, true);
-      if (missing(r)) return { exists: false }; requireOk(r);
+      if (missing(r))
+        return { exists: false }; requireOk(r);
       const attrs: Record<string, string> = {};
       for (const match of r.text.matchAll(/<Attribute>([\s\S]*?)<\/Attribute>/g)) {
         const key = xmlValue(match[1], "Name"); const value = xmlValue(match[1], "Value");
-        if (key && value !== undefined) attrs[key] = value;
+        if (key && value !== undefined)
+          attrs[key] = value;
       }
       const observed = Object.fromEntries(Object.keys(inputs.attributes ?? {}).filter((key) => key in attrs).map((key) => [key, attrs[key]]));
       return { exists: true, outputs: { name: inputs.name, queueUrl, attributes: attrs }, observedInputs: { attributes: observed } };
     },
     async update({ inputs }) {
-      const queueUrl = await getUrl(inputs); if (!queueUrl) throw new Error("SQS queue does not exist");
+      const queueUrl = await getUrl(inputs); if (!queueUrl)
+        throw new Error("SQS queue does not exist");
       const mutable = { ...inputs.attributes }; delete mutable.FifoQueue;
-      if (Object.keys(mutable).length) requireOk(await queryRequest(inputs, "sqs", "SetQueueAttributes", { QueueUrl: queueUrl, ...attributes(mutable) }));
+      if (Object.keys(mutable).length)
+        requireOk(await queryRequest(inputs, "sqs", "SetQueueAttributes", { QueueUrl: queueUrl, ...attributes(mutable) }));
       return { outputs: { name: inputs.name, queueUrl, attributes: inputs.attributes } };
     },
     async delete({ inputs }) {
-      const queueUrl = await getUrl(inputs); if (!queueUrl) return;
-      const r = await queryRequest(inputs, "sqs", "DeleteQueue", { QueueUrl: queueUrl }); if (!missing(r)) requireOk(r);
+      const queueUrl = await getUrl(inputs); if (!queueUrl)
+        return;
+      const r = await queryRequest(inputs, "sqs", "DeleteQueue", { QueueUrl: queueUrl }); if (!missing(r))
+        requireOk(r);
     },
   });
 }

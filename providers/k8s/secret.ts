@@ -7,11 +7,15 @@ export function secret(fqn: string, props: K8sProps) {
   const manifest = { ...props.manifest };
   for (const field of ["data", "stringData"]) {
     const values = manifest[field];
-    if (values === undefined) continue;
-    if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Kubernetes Secret values must be a map");
+    if (values === undefined)
+      continue;
+    if (!values || typeof values !== "object" || Array.isArray(values))
+      throw new Error("Kubernetes Secret values must be a map");
     manifest[field] = Object.fromEntries(Object.entries(values).map(([key, value]) => {
-      if (typeof value === "string") return [key, realm.secret(value)];
-      if (value && typeof value === "object" && typeof value.$vaelSecret === "string") return [key, value];
+      if (typeof value === "string")
+        return [key, realm.secret(value)];
+      if (value && typeof value === "object" && typeof value.$vaelSecret === "string")
+        return [key, value];
       throw new Error("Kubernetes Secret values must be strings or SecretRefs");
     }));
   }

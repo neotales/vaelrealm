@@ -20,22 +20,27 @@ export function project(fqn: string, props: ProjectProps) {
       return { outputs: { id: id(data.id), name: id(data.name) } };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(state.id), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: { id: id(data.id), name: id(data.name) }, observedInputs: { name: id(data.name), description: data.description as string ?? "", visibility: data.visibility as "private" | "public" } };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("AZUREDEVOPS_STATE: update requires state");
+      if (!state)
+        throw new Error("AZUREDEVOPS_STATE: update requires state");
       const response = await request(p, path(state.id), { method: "PATCH", json: { description: p.description, visibility: p.visibility } });
       await finishOperation(p, response.json);
       return { outputs: state };
     },
     async delete({ inputs: p, state }) {
-      if (!state) return;
+      if (!state)
+        return;
       const response = await request(p, path(state.id), { method: "DELETE" });
-      if (response.status !== 404) await finishOperation(p, response.json);
+      if (response.status !== 404)
+        await finishOperation(p, response.json);
     },
   });
 }

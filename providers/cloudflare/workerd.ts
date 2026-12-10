@@ -28,21 +28,28 @@ async function probe(p: WorkerdEmulatorProps): Promise<boolean> {
 async function ready(p: WorkerdEmulatorProps) {
   const attempts = p.readinessAttempts ?? 30;
   for (let i = 0; i < attempts; i++) {
-    if (await probe(p)) return;
-    if (i + 1 < attempts) await new Promise<void>((resolve) => delay(resolve, p.readinessIntervalMs ?? 1000));
+    if (await probe(p))
+      return;
+    if (i + 1 < attempts)
+      await new Promise<void>((resolve) => delay(resolve, p.readinessIntervalMs ?? 1000));
   }
   throw new Error("workerd readiness timed out");
 }
 
 /** Owns one workerd container; config changes require an explicit new configPath/image. Mounts the config read-only. */
 export function workerdEmulator(fqn: string, props: WorkerdEmulatorProps) {
-  if (!/(?:@sha256:[a-f0-9]{64}|:[^/:]+)$/.test(props.image) || props.image.endsWith(":latest")) throw new Error("workerd requires a pinned image tag or digest");
+  if (!/(?:@sha256:[a-f0-9]{64}|:[^/:]+)$/.test(props.image) || props.image.endsWith(":latest"))
+    throw new Error("workerd requires a pinned image tag or digest");
   for (const port of [props.port ?? 8787, props.containerPort ?? 8080]) {
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("workerd ports must be integers from 1 to 65535");
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error("workerd ports must be integers from 1 to 65535");
   }
-  if (!Number.isInteger(props.readinessAttempts ?? 30) || (props.readinessAttempts ?? 30) < 1 || (props.readinessAttempts ?? 30) > 300) throw new Error("workerd readinessAttempts must be from 1 to 300");
-  if (!Number.isFinite(props.readinessIntervalMs ?? 1000) || (props.readinessIntervalMs ?? 1000) < 0 || (props.readinessIntervalMs ?? 1000) > 60000) throw new Error("Invalid workerd readiness interval");
-  if (!props.configPath) throw new Error("workerd configPath is required");
+  if (!Number.isInteger(props.readinessAttempts ?? 30) || (props.readinessAttempts ?? 30) < 1 || (props.readinessAttempts ?? 30) > 300)
+    throw new Error("workerd readinessAttempts must be from 1 to 300");
+  if (!Number.isFinite(props.readinessIntervalMs ?? 1000) || (props.readinessIntervalMs ?? 1000) < 0 || (props.readinessIntervalMs ?? 1000) > 60000)
+    throw new Error("Invalid workerd readiness interval");
+  if (!props.configPath)
+    throw new Error("workerd configPath is required");
   return realm.resource<WorkerdEmulatorProps, State>(fqn, {
     type: "cloudflare.workerdEmulator", inputs: props,
     replaceOnChange: ["host", "name", "image", "configPath", "port", "containerPort"],
@@ -65,21 +72,27 @@ export function workerdEmulator(fqn: string, props: WorkerdEmulatorProps) {
       return { outputs: { id, endpoint: endpoint(inputs), running: true, ready: true } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const c = await docker.inspectContainer(state.id, { host: inputs.host });
-      if (!c) return { exists: false };
+      if (!c)
+        return { exists: false };
       const running = (c.State as { Running?: boolean } | undefined)?.Running === true;
       return { exists: true, outputs: { id: state.id, endpoint: endpoint(inputs), running, ready: running && await probe(inputs) } };
     },
     async update({ inputs, state }) {
-      if (!state) throw new Error("workerd update requires state");
+      if (!state)
+        throw new Error("workerd update requires state");
       await docker.startContainer(state.id, { host: inputs.host }); await ready(inputs);
       return { outputs: { id: state.id, endpoint: endpoint(inputs), running: true, ready: true } };
     },
     async delete({ inputs, state }) {
-      if (!state) return;
-      const c = await docker.inspectContainer(state.id, { host: inputs.host }); if (!c) return;
-      if ((c.State as { Running?: boolean } | undefined)?.Running) await docker.stopContainer(state.id, { host: inputs.host });
+      if (!state)
+        return;
+      const c = await docker.inspectContainer(state.id, { host: inputs.host }); if (!c)
+        return;
+      if ((c.State as { Running?: boolean } | undefined)?.Running)
+        await docker.stopContainer(state.id, { host: inputs.host });
       await docker.removeContainer(state.id, { host: inputs.host });
     },
   });

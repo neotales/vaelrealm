@@ -16,7 +16,8 @@ const body = (p: FirewallRuleProps) => ({
 });
 /** Manage a legacy firewall rule. Apply/delete can interrupt network access. */
 export function firewallRule(fqn: string, props: FirewallRuleProps) {
-  if (!Number.isInteger(props.rule_index) || props.rule_index < 0) throw new Error("UNIFI_INPUT: rule_index must be a nonnegative integer");
+  if (!Number.isInteger(props.rule_index) || props.rule_index < 0)
+    throw new Error("UNIFI_INPUT: rule_index must be a nonnegative integer");
   return declare(fqn, props, "firewallRule", "firewallrule", body,
     (data, p) => Object.fromEntries(Object.keys(body(p)).filter((key) => body(p)[key as keyof ReturnType<typeof body>] !== undefined).map((key) => [key, data[key]])) as Partial<FirewallRuleProps>);
 }

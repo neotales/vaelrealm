@@ -14,7 +14,8 @@ export function pool(fqn: string, props: PoolProps) {
     },
     async read({ inputs }) {
       const r = await request(inputs, `/pools/${encodeURIComponent(inputs.name)}`);
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const output = data<{ comment?: string }>(r.json);
       return { exists: true, outputs: { name: inputs.name, comment: output.comment }, observedInputs: { comment: output.comment } };
     },

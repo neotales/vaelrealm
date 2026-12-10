@@ -25,8 +25,10 @@ export async function query(
     },
     body: sql,
   });
-  if (!r.ok) throw new Error(`ClickHouse request failed (${r.status})`);
-  if (!r.text.trim()) return [];
+  if (!r.ok)
+    throw new Error(`ClickHouse request failed (${r.status})`);
+  if (!r.text.trim())
+    return [];
   const json = r.json as { data?: Array<Record<string, unknown>> } | null;
   return json?.data ?? [];
 }
@@ -50,7 +52,8 @@ export async function queryRead(
       },
     },
   );
-  if (!r.ok) throw new Error(`ClickHouse read failed (${r.status})`);
+  if (!r.ok)
+    throw new Error(`ClickHouse read failed (${r.status})`);
   const data = (r.json as { data?: Array<Record<string, unknown>> } | null)
     ?.data;
   if (!Array.isArray(data)) {

@@ -10,8 +10,10 @@ const encode = encodeURIComponent;
 /** Send a Proxmox API request using API-token authentication. */
 export async function request(config: ProxmoxAuth, path: string, opts: HttpRequestOptions = {}) {
   const response = await http.request({ ...opts, url: `${config.baseUrl.replace(/\/$/, "")}${path}`, insecureSkipVerify: config.insecureSkipVerify, auth: { type: "pveApiToken", tokenId: config.tokenId, secret: config.secret } });
-  if (!response.ok && response.status !== 404) throw new Error(`Proxmox API request failed (${response.status})`);
-  if (response.status === 404 && opts.method && opts.method !== "GET" && opts.method !== "DELETE") throw new Error("Proxmox API request failed (404)");
+  if (!response.ok && response.status !== 404)
+    throw new Error(`Proxmox API request failed (${response.status})`);
+  if (response.status === 404 && opts.method && opts.method !== "GET" && opts.method !== "DELETE")
+    throw new Error("Proxmox API request failed (404)");
   return response;
 }
 /** Extract the Proxmox API data envelope. */
@@ -23,13 +25,16 @@ export async function waitForUpid(baseUrl: string, auth: { tokenId: string; secr
   const attempts = opts.maxAttempts ?? 120;
   for (let i = 0; i < attempts; i++) {
     const response = await request(config, `/nodes/${encode(node)}/tasks/${encode(upid)}/status`);
-    if (response.status === 404) throw new Error("Proxmox task not found");
+    if (response.status === 404)
+      throw new Error("Proxmox task not found");
     const task = data<{ status: string; exitstatus?: string }>(response.json);
     if (task.status === "stopped") {
-      if (task.exitstatus !== "OK") throw new Error("Proxmox task failed");
+      if (task.exitstatus !== "OK")
+        throw new Error("Proxmox task failed");
       return;
     }
-    if (i + 1 < attempts) await new Promise<void>((resolve) => delay(() => resolve(), opts.intervalMs ?? 1000));
+    if (i + 1 < attempts)
+      await new Promise<void>((resolve) => delay(() => resolve(), opts.intervalMs ?? 1000));
   }
   throw new Error("Proxmox task timed out");
 }
@@ -37,5 +42,6 @@ export async function waitForUpid(baseUrl: string, auth: { tokenId: string; secr
 /** Wait when an API response contains an asynchronous task ID. */
 export async function wait(config: ProxmoxAuth, node: string, json: unknown) {
   const upid = data<unknown>(json);
-  if (typeof upid === "string" && upid.startsWith("UPID:")) await waitForUpid(config.baseUrl, config, node, upid, { insecureSkipVerify: config.insecureSkipVerify });
+  if (typeof upid === "string" && upid.startsWith("UPID:"))
+    await waitForUpid(config.baseUrl, config, node, upid, { insecureSkipVerify: config.insecureSkipVerify });
 }

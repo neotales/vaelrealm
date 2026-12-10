@@ -13,7 +13,8 @@ const body = (p: NetworkProps) => ({
 });
 /** Manage a networkconf resource. Changes can disconnect controller clients. */
 export function network(fqn: string, props: NetworkProps) {
-  if (props.vlan !== undefined && (!Number.isInteger(props.vlan) || props.vlan < 1 || props.vlan > 4094)) throw new Error("UNIFI_INPUT: VLAN must be an integer from 1 to 4094");
+  if (props.vlan !== undefined && (!Number.isInteger(props.vlan) || props.vlan < 1 || props.vlan > 4094))
+    throw new Error("UNIFI_INPUT: VLAN must be an integer from 1 to 4094");
   return declare(fqn, props, "network", "networkconf", body,
     (data, p) => Object.fromEntries(Object.keys(body(p)).filter((key) => body(p)[key as keyof ReturnType<typeof body>] !== undefined).map((key) => [key, data[key]])) as Partial<NetworkProps>);
 }

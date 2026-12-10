@@ -9,17 +9,20 @@ export interface State { id: string; name: string }
 /** Send a v2 request. Error bodies and credentials are never included in errors. */
 export async function request(p: InfluxdbAuth, path: string, opts: HttpRequestOptions = {}) {
   const response = await http.request({ ...opts, url: `${p.baseUrl.replace(/\/$/, "")}${path}`, headers: { Authorization: p.token }, maxRetries: 0 });
-  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET"))) throw new Error(`INFLUXDB_HTTP: request failed (${response.status})`);
+  if (!response.ok && !(response.status === 404 && ["GET", "DELETE"].includes(opts.method ?? "GET")))
+    throw new Error(`INFLUXDB_HTTP: request failed (${response.status})`);
   return response;
 }
 /** Validate API objects. */
 export function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("INFLUXDB_RESPONSE: expected object");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("INFLUXDB_RESPONSE: expected object");
   return value as Record<string, unknown>;
 }
 /** Validate an identifier without echoing its input. */
 export function text(value: unknown): string {
-  if (typeof value !== "string" || !value) throw new Error("INFLUXDB_RESPONSE: missing identifier");
+  if (typeof value !== "string" || !value)
+    throw new Error("INFLUXDB_RESPONSE: missing identifier");
   return value;
 }
 const stateOf = (data: Record<string, unknown>): State => ({ id: text(data.id), name: text(data.name) });
@@ -35,18 +38,22 @@ export function declare<I extends InfluxdbAuth>(fqn: string, inputs: I, spec: {
       return { outputs: stateOf(object((await request(p, spec.collection, { method: "POST", json: spec.body(p, true) })).json)) };
     },
     async read({ inputs: p, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(p, path(state), { method: "GET" });
-      if (response.status === 404) return { exists: false };
+      if (response.status === 404)
+        return { exists: false };
       const data = object(response.json);
       return { exists: true, outputs: stateOf(data), observedInputs: spec.observe(data) };
     },
     async update({ inputs: p, state }) {
-      if (!state) throw new Error("INFLUXDB_STATE: update requires state");
+      if (!state)
+        throw new Error("INFLUXDB_STATE: update requires state");
       return { outputs: stateOf(object((await request(p, path(state), { method: "PATCH", json: spec.body(p, false) })).json)) };
     },
     async delete({ inputs: p, state }) {
-      if (state) await request(p, path(state), { method: "DELETE" });
+      if (state)
+        await request(p, path(state), { method: "DELETE" });
     },
   });
 }

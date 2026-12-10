@@ -14,7 +14,8 @@ export interface LocalExecProps {
 
 /** Nonzero mutations fail without persisting success. No shell is added. */
 export function checked(result: RunResult): RunResult {
-  if (result.exitCode !== 0) throw new Error(`Runner command failed (exit ${result.exitCode})`);
+  if (result.exitCode !== 0)
+    throw new Error(`Runner command failed (exit ${result.exitCode})`);
   return result;
 }
 
@@ -31,9 +32,11 @@ export function localExec(fqn: string, props: LocalExecProps) {
       return { outputs: inputs.readCmd ? checked(await runner.local({ ...inputs.readCmd, readOnly: true })) : result };
     },
     async read({ inputs }) {
-      if (!inputs.readCmd) return { exists: true, unchanged: true };
+      if (!inputs.readCmd)
+        return { exists: true, unchanged: true };
       const result = await runner.local({ ...inputs.readCmd, readOnly: true });
-      if (result.exitCode === 1) return { exists: false };
+      if (result.exitCode === 1)
+        return { exists: false };
       return { exists: true, outputs: checked(result) };
     },
     async update({ inputs }) {
@@ -41,7 +44,8 @@ export function localExec(fqn: string, props: LocalExecProps) {
       return { outputs: inputs.readCmd ? checked(await runner.local({ ...inputs.readCmd, readOnly: true })) : result };
     },
     async delete({ inputs }) {
-      if (inputs.deleteCmd) checked(await runner.local({ ...inputs.deleteCmd, readOnly: false }));
+      if (inputs.deleteCmd)
+        checked(await runner.local({ ...inputs.deleteCmd, readOnly: false }));
     },
   });
 }

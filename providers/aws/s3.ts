@@ -17,12 +17,14 @@ export function s3Bucket(fqn: string, props: S3BucketProps) {
     },
     async read({ inputs }) {
       const r = await request(inputs, "s3", path(inputs), { method: "HEAD" });
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       requireOk(r); return { exists: true, outputs: { name: inputs.name } };
     },
     async delete({ inputs }) {
       const r = await request(inputs, "s3", path(inputs), { method: "DELETE" });
-      if (r.status !== 404) requireOk(r);
+      if (r.status !== 404)
+        requireOk(r);
     },
   });
 }

@@ -17,18 +17,21 @@ export function role(fqn: string, props: RoleProps) {
     type: "postgres.role", inputs: props, replaceOnChange: ["name"],
     async create({ inputs }) {
       await sql.pgExec(inputs.conn, `CREATE ROLE ${quoteIdent(inputs.name)} ${inputs.login ? "LOGIN" : "NOLOGIN"}`);
-      if (inputs.password !== undefined) await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
+      if (inputs.password !== undefined)
+        await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
       return { outputs: { name: inputs.name, login: inputs.login ?? false } };
     },
     async read({ inputs }) {
       const r = await sql.pgQuery(inputs.conn, "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname = $1", [inputs.name]);
-      if (!r.rows.length) return { exists: false };
+      if (!r.rows.length)
+        return { exists: false };
       const login = r.rows[0].rolcanlogin === true;
       return { exists: true, outputs: { name: inputs.name, login }, observedInputs: { login } };
     },
     async update({ inputs }) {
       await sql.pgExec(inputs.conn, `ALTER ROLE ${quoteIdent(inputs.name)} ${inputs.login ? "LOGIN" : "NOLOGIN"}`);
-      if (inputs.password !== undefined) await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
+      if (inputs.password !== undefined)
+        await sql.pgSetRolePassword(inputs.conn, inputs.name, inputs.password);
       return { outputs: { name: inputs.name, login: inputs.login ?? false } };
     },
     async delete({ inputs }) { await sql.pgExec(inputs.conn, `DROP ROLE IF EXISTS ${quoteIdent(inputs.name)}`); },

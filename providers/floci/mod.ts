@@ -24,18 +24,22 @@ async function ready(p: FlociProps) {
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await http.get(`${p.endpoint.replace(/\/$/, "")}${p.readinessPath ?? "/"}`);
-      if (response.ok) return;
+      if (response.ok)
+        return;
     } catch { /* The service may not be listening yet. */ }
-    if (i + 1 < attempts) await new Promise<void>((resolve) => delay(() => resolve(), p.readinessIntervalMs ?? 1000));
+    if (i + 1 < attempts)
+      await new Promise<void>((resolve) => delay(() => resolve(), p.readinessIntervalMs ?? 1000));
   }
   throw new Error("Floci readiness timed out");
 }
 
 function declare(fqn: string, p: FlociProps, imageName: string, port: number) {
-  if (!(p.image.startsWith(`${imageName}:`) && !p.image.endsWith(":latest")) && !p.image.startsWith(`${imageName}@sha256:`)) throw new Error("Floci requires a pinned image");
+  if (!(p.image.startsWith(`${imageName}:`) && !p.image.endsWith(":latest")) && !p.image.startsWith(`${imageName}@sha256:`))
+    throw new Error("Floci requires a pinned image");
   const endpoint = new URL(p.endpoint);
   const hostPort = Number(endpoint.port);
-  if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65535) throw new Error("Floci endpoint must specify a published port");
+  if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65535)
+    throw new Error("Floci endpoint must specify a published port");
   return realm.resource<FlociProps, FlociState>(fqn, {
     type: `floci.${imageName.split("/")[1]}`, inputs: p,
     replaceOnChange: ["name", "image", "endpoint", "host", "env"],
@@ -47,17 +51,22 @@ function declare(fqn: string, p: FlociProps, imageName: string, port: number) {
       return { outputs: { id, endpoint: inputs.endpoint, running: true } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const c = await docker.inspectContainer(state.id, { host: inputs.host });
-      if (!c) return { exists: false };
+      if (!c)
+        return { exists: false };
       const running = (c.State as Record<string, unknown> | undefined)?.Running === true;
       return { exists: true, outputs: { id: state.id, endpoint: inputs.endpoint, running } };
     },
     async delete({ inputs, state }) {
-      if (!state) return;
+      if (!state)
+        return;
       const c = await docker.inspectContainer(state.id, { host: inputs.host });
-      if (!c) return;
-      if ((c.State as Record<string, unknown> | undefined)?.Running === true) await docker.stopContainer(state.id, { host: inputs.host });
+      if (!c)
+        return;
+      if ((c.State as Record<string, unknown> | undefined)?.Running === true)
+        await docker.stopContainer(state.id, { host: inputs.host });
       await docker.removeContainer(state.id, { host: inputs.host });
     },
   });

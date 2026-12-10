@@ -57,7 +57,8 @@ export function declare(
       return { outputs: { id } };
     },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const response = await request(inputs, path(state), "GET");
       return response.status === 404
         ? { exists: false }
@@ -71,7 +72,8 @@ export function declare(
       return { outputs: { id: state.id } };
     },
     async delete({ inputs, state }) {
-      if (state) await request(inputs, path(state), "DELETE");
+      if (state)
+        await request(inputs, path(state), "DELETE");
     },
   });
 }

@@ -12,11 +12,14 @@ export function r2Bucket(fqn: string, props: R2Props) {
     type: "cloudflare.r2Bucket", inputs: props, replaceOnChange: ["accountId", "name", "location"],
     async create({ inputs }) { const r = await request(inputs, path(inputs), { method: "POST", json: { name: inputs.name, location: inputs.location } }); return { outputs: result<R2State>(r.json) }; },
     async read({ inputs, state }) {
-      if (!state) return { exists: false };
+      if (!state)
+        return { exists: false };
       const r = await request(inputs, `${path(inputs)}/${encodeURIComponent(state.name)}`);
-      if (r.status === 404) return { exists: false };
+      if (r.status === 404)
+        return { exists: false };
       const outputs = result<R2State>(r.json); return { exists: true, outputs, observedInputs: { name: outputs.name } };
     },
-    async delete({ inputs, state }) { if (state) await request(inputs, `${path(inputs)}/${encodeURIComponent(state.name)}`, { method: "DELETE" }); },
+    async delete({ inputs, state }) { if (state)
+      await request(inputs, `${path(inputs)}/${encodeURIComponent(state.name)}`, { method: "DELETE" }); },
   });
 }

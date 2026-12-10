@@ -7,7 +7,8 @@ export interface VariableProps extends GitlabAuth { project: string; key: string
 const collection = (p: VariableProps) => `/projects/${encodeURIComponent(p.project)}/variables`;
 /** Manage one environment-scoped variable. Value drift cannot be observed safely. */
 export function variable(fqn: string, props: VariableProps) {
-  if (!/^[A-Za-z0-9_]{1,255}$/.test(props.key)) throw new Error("GITLAB_INPUT: invalid variable key");
+  if (!/^[A-Za-z0-9_]{1,255}$/.test(props.key))
+    throw new Error("GITLAB_INPUT: invalid variable key");
   return declare(fqn, props, {
     kind: "variable", replace: ["project", "key", "environment_scope"],
     createPath: collection,
