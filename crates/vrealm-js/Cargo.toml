@@ -12,18 +12,18 @@ readme = "README.md"
 [dependencies]
 vrealm-core = { path = "../vrealm-core" }
 vrealm-state = { path = "../vrealm-state" }
-vaeljs-lite-core = { path = "../../../vaeljs/vaeljs-lite-core", features = [
+vaeljs-lite-core = { version = "0.0.0-alpha.12", features = [
     "tokio-reactor",
     "typescript",
     "remote",
     "npm",
 ] }
-neotales-docker = { path = "../../../rs/docker/engine" }
-neotales-resilience = { path = "../../../rs/retry/resilience" }
-neotales-resilience-http = { path = "../../../rs/retry/resilience-http" }
-neotales-dbapi = { path = "../../../rs/db/dbapi" }
-neotales-dbapi-postgres = { path = "../../../rs/db/dbapi-postgres" }
-neotales-vaults = { path = "../../../rs/vaults", features = [
+neotales-docker = "0.0.0-alpha.3"
+neotales-resilience = "0.0.0-alpha.2"
+neotales-resilience-http = "0.0.0-alpha.2"
+neotales-dbapi = "0.0.0-alpha.3"
+neotales-dbapi-postgres = "0.0.0-alpha.3"
+neotales-vaults = { version = "0.0.0-alpha.3", features = [
     "local-json",
     "age-json",
     "aws",

@@ -2125,32 +2125,6 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "neotales-age"
 version = "0.0.0-alpha.6"
-dependencies = [
- "aes",
- "base64 0.23.1",
- "cbc",
- "chacha20poly1305 0.11.0",
- "ctr",
- "des",
- "ed25519-dalek",
- "getrandom 0.4.4",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "hpke",
- "md-5",
- "neotales-x509",
- "p256",
- "rsa",
- "scrypt",
- "sha2 0.11.3",
- "subtle",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "neotales-age"
-version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db135cfd3973f65395e21fd7d758c53dcebb06787ffc7a01a0c3b9160543a421"
 dependencies = [
@@ -2179,14 +2153,18 @@ dependencies = [
 [[package]]
 name = "neotales-dbapi"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca1a4e5c7a3e3f5eee56441300eacbaa5a0d74ce257ea546e0f4afb3b3328c4d"
 dependencies = [
  "futures-core",
- "neotales-resilience 0.0.0-alpha.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "neotales-resilience",
 ]
 
 [[package]]
 name = "neotales-dbapi-postgres"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89058beee6cc84f20ab69ba250bc3be7dfbac913672cdbaa7db74409bf70ed1f"
 dependencies = [
  "futures-util",
  "neotales-dbapi",
@@ -2198,6 +2176,8 @@ dependencies = [
 [[package]]
 name = "neotales-dbapi-tls"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc7051c8fabb222de0211c79316c8a55ac9b3a7a13cb4e3be1b2402324bd7efc"
 dependencies = [
  "neotales-dbapi",
  "rustls",
@@ -2212,6 +2192,8 @@ dependencies = [
 [[package]]
 name = "neotales-docker"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed6c6b06b8d41dea75336088f36fe9aebffffaccc826a371f30fbeb1b2459911"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2243,6 +2225,8 @@ dependencies = [
 [[package]]
 name = "neotales-docker-buildkit"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "890c4ed93a0929b621d961385f2a0bbfc3676f80eaa5be3f4971fb43613a8954"
 dependencies = [
  "serde",
  "serde_json",
@@ -2302,29 +2286,20 @@ dependencies = [
 [[package]]
 name = "neotales-resilience"
 version = "0.0.0-alpha.2"
-dependencies = [
- "neotales-retry 0.0.0-alpha.2",
-]
-
-[[package]]
-name = "neotales-resilience"
-version = "0.0.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10970181ef1cf83620cbe851ecdae8a35046a0b45ab3bac6aa75723bc4667425"
 dependencies = [
- "neotales-retry 0.0.0-alpha.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "neotales-retry",
 ]
 
 [[package]]
 name = "neotales-resilience-http"
 version = "0.0.0-alpha.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66edc9b6be98240408ca48fbd126bd627d5481c62deb77ac5447fe861d8b31d5"
 dependencies = [
  "http",
 ]
-
-[[package]]
-name = "neotales-retry"
-version = "0.0.0-alpha.2"
 
 [[package]]
 name = "neotales-retry"
@@ -2374,6 +2349,8 @@ dependencies = [
 [[package]]
 name = "neotales-tokio-postgres"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bbfb36309402251eb6b3ead0fd66a7b9309c3e67efd35aa319f7ffb79eb0bd2"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -2397,6 +2374,8 @@ dependencies = [
 [[package]]
 name = "neotales-vaults"
 version = "0.0.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77a1276a3c4f6a953d376498cfb883f786fa6fa1f3f414852483902c37d2ead7"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2405,9 +2384,9 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac 0.13.0",
  "metrics",
- "neotales-age 0.0.0-alpha.6 (registry+https://github.com/rust-lang/crates.io-index)",
- "neotales-resilience 0.0.0-alpha.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "neotales-retry 0.0.0-alpha.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "neotales-age",
+ "neotales-resilience",
+ "neotales-retry",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -4713,6 +4692,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-builtins"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "504769884298285814360a5e93b9816e07315f6a54d12c54cd90e12a9c44332c"
 dependencies = [
  "getrandom 0.4.4",
  "unicode-general-category",
@@ -4722,6 +4703,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-lite-core"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8c7969c119afd282fc3830df497b8b35625ada4837cab2a24c8f2110e70a26a"
 dependencies = [
  "rquickjs",
  "serde_json",
@@ -4741,6 +4724,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-manifest"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27e2f36a899d569d87f5947fe0d974da737e877cd77362d47eb46cdfe8d637be"
 dependencies = [
  "glob",
  "semver",
@@ -4753,6 +4738,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-module-policy"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cd2fb0ea7d72ef13a15d970c828e857cb65e6bda7dba915668d7993b25d96ce"
 dependencies = [
  "deno_ast",
  "url",
@@ -4761,6 +4748,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-node-core"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "072f6f3ddd38c7baa3f4ab053bdfe109d85b2878f20e4f9e74ec32a4dfec315a"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -4774,6 +4763,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-npm"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3903b1d3d9938adeaf7cb14667fbcbd5c4b4a336ade637d12a393cafa45136d6"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4793,6 +4784,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-remote"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3be8d48157fd8a539a3545b8ecdb8637847082e2fdac3803ed1bf3cf2da560be"
 dependencies = [
  "httpdate",
  "semver",
@@ -4808,6 +4801,8 @@ dependencies = [
 [[package]]
 name = "vaeljs-std"
 version = "0.0.0-alpha.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2200d7e15bad4aa088e8aee88b28839fd894f740db6c85fcbaa93b33f54eaeef"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4884,7 +4879,7 @@ dependencies = [
  "neotales-dbapi",
  "neotales-dbapi-postgres",
  "neotales-docker",
- "neotales-resilience 0.0.0-alpha.2",
+ "neotales-resilience",
  "neotales-resilience-http",
  "neotales-vaults",
  "reqwest",
@@ -4906,7 +4901,7 @@ dependencies = [
  "chacha20poly1305 0.10.1",
  "getrandom 0.2.17",
  "hkdf 0.12.4",
- "neotales-age 0.0.0-alpha.6",
+ "neotales-age",
  "rusqlite",
  "serde",
  "serde_json",

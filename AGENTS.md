@@ -15,5 +15,3 @@ Run these before committing:
 ## Layout
 
 Library crates live in `crates/`. Shipped binaries belong in `apps/` when they exist. Local cache and lock files stay under `.vrealm/` and are gitignored.
-
-`neotales-age` is a path dependency on `../rs/age`. Do not vendor it.
