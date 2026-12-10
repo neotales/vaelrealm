@@ -86,7 +86,7 @@ async fn run(
     match operation {
         "listContainers" => {
             let options = options_at(&args, 0)?;
-            let client = connect(options.as_ref())?;
+            let client = connect(options.as_ref()).await?;
             let containers = client
                 .list_containers_with_options(None)
                 .await
@@ -95,7 +95,7 @@ async fn run(
         }
         "inspectContainer" => {
             let id = string_arg(state, &args, 0, "inspectContainer(id)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             match client.inspect_container(&id).await {
                 Ok(value) => Ok(json_to_host(&value)),
                 Err(error) if is_not_found(&error) => Ok(HostValue::Null),
@@ -107,7 +107,7 @@ async fn run(
             let materialized = state
                 .resolve_value(&raw)
                 .map_err(|message| HostError::with_code("DOCKER_SECRET", message))?;
-            let client = connect(Some(&materialized))?;
+            let client = connect(Some(&materialized)).await?;
             let options = create_options(&materialized)?;
             let result = client
                 .create_container(options)
@@ -117,7 +117,7 @@ async fn run(
         }
         "startContainer" => {
             let id = string_arg(state, &args, 0, "startContainer(id)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             client
                 .start_container(&id)
                 .await
@@ -126,7 +126,7 @@ async fn run(
         }
         "stopContainer" => {
             let id = string_arg(state, &args, 0, "stopContainer(id)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             client
                 .stop_container(&id, None)
                 .await
@@ -135,7 +135,7 @@ async fn run(
         }
         "removeContainer" => {
             let id = string_arg(state, &args, 0, "removeContainer(id)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             client
                 .remove_container(&id, None)
                 .await
@@ -143,7 +143,7 @@ async fn run(
             Ok(HostValue::Undefined)
         }
         "listNetworks" => {
-            let client = connect(options_at(&args, 0)?.as_ref())?;
+            let client = connect(options_at(&args, 0)?.as_ref()).await?;
             let networks = client
                 .list_networks(None)
                 .await
@@ -152,7 +152,7 @@ async fn run(
         }
         "createNetwork" => {
             let options = options_at(&args, 0)?.unwrap_or(Value::Null);
-            let client = connect(Some(&options))?;
+            let client = connect(Some(&options)).await?;
             let name = options
                 .get("name")
                 .and_then(Value::as_str)
@@ -169,7 +169,7 @@ async fn run(
         }
         "removeNetwork" => {
             let name = string_arg(state, &args, 0, "removeNetwork(name)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             client
                 .remove_network(&name)
                 .await
@@ -177,7 +177,7 @@ async fn run(
             Ok(HostValue::Undefined)
         }
         "listVolumes" => {
-            let client = connect(options_at(&args, 0)?.as_ref())?;
+            let client = connect(options_at(&args, 0)?.as_ref()).await?;
             let volumes = client
                 .list_volumes(None)
                 .await
@@ -186,7 +186,7 @@ async fn run(
         }
         "inspectVolume" => {
             let name = string_arg(state, &args, 0, "inspectVolume(name)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             match client.inspect_volume(&name).await {
                 Ok(volume) => to_host(state, &volume),
                 Err(error) if is_not_found(&error) => Ok(HostValue::Null),
@@ -195,7 +195,7 @@ async fn run(
         }
         "createVolume" => {
             let options = options_at(&args, 0)?.unwrap_or(Value::Null);
-            let client = connect(Some(&options))?;
+            let client = connect(Some(&options)).await?;
             let mut create = VolumeCreateOptions::new();
             if let Some(name) = options.get("name").and_then(Value::as_str) {
                 create = create.with_name(name);
@@ -211,7 +211,7 @@ async fn run(
         }
         "removeVolume" => {
             let name = string_arg(state, &args, 0, "removeVolume(name)")?;
-            let client = connect(options_at(&args, 1)?.as_ref())?;
+            let client = connect(options_at(&args, 1)?.as_ref()).await?;
             client
                 .remove_volume(&name, None)
                 .await
@@ -221,7 +221,7 @@ async fn run(
         "pullImage" => {
             let image = string_arg(state, &args, 0, "pullImage(image)")?;
             let options = options_at(&args, 1)?.unwrap_or(Value::Null);
-            let client = connect(Some(&options))?;
+            let client = connect(Some(&options)).await?;
             let pull = ImagePullOptions {
                 tag: options
                     .get("tag")
@@ -253,11 +253,11 @@ async fn run(
     }
 }
 
-fn connect(options: Option<&Value>) -> Result<DockerClient, HostError> {
+async fn connect(options: Option<&Value>) -> Result<DockerClient, HostError> {
     let host = options
         .and_then(|value| value.get("host"))
         .and_then(Value::as_str);
-    match host {
+    let client = match host {
         Some(host) => {
             let endpoint = Endpoint::parse(host)
                 .map_err(|error| HostError::with_code("DOCKER_ENDPOINT", error.to_string()))?;
@@ -266,7 +266,11 @@ fn connect(options: Option<&Value>) -> Result<DockerClient, HostError> {
         }
         None => DockerClient::connect_defaults()
             .map_err(|error| HostError::with_code("DOCKER_CONNECT", error.to_string())),
-    }
+    }?;
+    // /version is unversioned; the library lowers to min(client, daemon).
+    client.negotiate_version().await.map_err(|_| {
+        HostError::with_code("DOCKER_CONNECT", "Docker API version negotiation failed")
+    })
 }
 
 fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {

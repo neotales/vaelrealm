@@ -21,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use vrealm_core::{InMemoryTelemetrySink, PlanAction, TelemetrySink};
 use vrealm_js::{EngineConfig, EngineError, ExecutionMode, OnDrift, VrealmEngine};
-use vrealm_state::AgeParty;
+use vrealm_state::{AgeParty, LocalFsBackend, ResourceIndex, StateBackend};
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -1052,9 +1052,10 @@ const network = "__NETWORK__";
 const volume = "__VOLUME__";
 const container = "__CONTAINER__";
 
-dockerProvider.network("docker/anet", { name: network, labels: { vrealm: "test" } });
-dockerProvider.volume("docker/avol", { name: volume, labels: { vrealm: "test" } });
-dockerProvider.container("docker/zctr", {
+dockerProvider.network("docker/znet", { name: network, labels: { vrealm: "test" } });
+dockerProvider.volume("docker/zvol", { name: volume, labels: { vrealm: "test" } });
+dockerProvider.container("docker/actr", {
+    dependsOn: ["docker/znet", "docker/zvol"],
     name: container,
     image: "alpine:3.21",
     cmd: ["sleep", "60"],
@@ -1113,10 +1114,52 @@ async fn docker_provider_live_lifecycle() {
         .expect("re-apply");
     assert!(reapply.applied.is_empty(), "re-apply mutated Docker");
 
+    let old_id = docker_ok(&["inspect", "-f", "{{.Id}}", &container]);
+    let changed = source.replace(
+        "labels: { vrealm: \"test\" },",
+        "labels: { vrealm: \"changed\" },\n    env: { DEMO_REVISION: \"two\" },",
+    );
+    fs::write(root.entry(), changed).unwrap();
+    engine.load(&root.entry()).await.unwrap();
+    let changed_plan = engine
+        .plan(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert!(matches!(
+        action_of(&changed_plan, "docker/actr"),
+        Some(PlanAction::Replace { .. })
+    ));
+    engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert_ne!(docker_ok(&["inspect", "-f", "{{.Id}}", &container]), old_id);
+    assert_eq!(
+        docker_ok(&[
+            "inspect",
+            "-f",
+            "{{index .Config.Labels \"vrealm\"}}",
+            &container
+        ]),
+        "changed"
+    );
+    assert!(
+        docker_ok(&["inspect", "-f", "{{json .Config.Env}}", &container])
+            .contains("DEMO_REVISION=two")
+    );
+    assert!(
+        engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap()
+            .applied
+            .is_empty()
+    );
+
     // Out-of-band stop is detected as drift.
     docker_ok(&["stop", &container]);
     let drift = engine.drift().await.expect("drift");
-    let action = action_of(&drift, "docker/zctr").expect("container action");
+    let action = action_of(&drift, "docker/actr").expect("container action");
     assert!(
         matches!(action, PlanAction::DriftObserved { drifted_fields } if drifted_fields.iter().any(|field| field == "running")),
         "unexpected container drift: {action:?}"
@@ -1409,6 +1452,69 @@ async fn postgres_provider_live_lifecycle() {
         psql(&name, "SELECT count(*) FROM vrealm_readonly_target"),
         "0"
     );
+
+    // Exercise the shipped example itself, not a hand-maintained imitation.
+    // Only fixture connection/password and collision-free names are substituted.
+    let network = format!("vrealm-demo-net-{suffix}");
+    let container = format!("vrealm-demo-app-{suffix}");
+    let mut cleanup = DockerCleanup::new();
+    cleanup.networks.push(network.clone());
+    cleanup.containers.push(container.clone());
+    let demo = include_str!("../../../examples/milestone-demo.ts")
+        .replace("port: 15432", &format!("port: {port}"))
+        .replace(
+            "vault.fromEnv(\"PG_PASSWORD\")",
+            "realm.secret(\"vrealm_admin_pass\")",
+        )
+        .replace("\"vrealm-demo\"", &format!("\"{network}\""))
+        .replace("\"vrealm-demo-app\"", &format!("\"{container}\""));
+    let demo_root = prepare_root("");
+    let demo_entry = demo_root.path().join("examples/milestone-demo.ts");
+    fs::create_dir(demo_entry.parent().unwrap()).unwrap();
+    fs::write(&demo_entry, demo).unwrap();
+    let mut demo_engine = engine_for(demo_root.path(), "demo", "fresh");
+    demo_engine.load(&demo_entry).await.unwrap();
+    let plan = demo_engine
+        .plan(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert_eq!(plan.actions.len(), 3);
+    assert!(
+        plan.actions
+            .iter()
+            .all(|step| matches!(step.action, PlanAction::Create))
+    );
+    assert_eq!(
+        demo_engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap()
+            .applied
+            .len(),
+        3
+    );
+    assert!(
+        demo_engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap()
+            .applied
+            .is_empty()
+    );
+    assert!(!demo_engine.drift().await.unwrap().has_drift());
+    let exports = LocalFsBackend::new(demo_root.path())
+        .read_exports("demo", "fresh")
+        .unwrap()
+        .unwrap();
+    assert_eq!(exports["database"], "vrealm_demo");
+    assert_eq!(
+        exports["app"],
+        docker_ok(&["inspect", "-f", "{{.Id}}", &container])
+    );
+    assert!(!exports.to_string().contains("$vaelRef"));
+    assert_eq!(demo_engine.destroy().await.unwrap().records_removed, 3);
+    assert!(!docker_exists(&["inspect", &container]));
+    assert!(!docker_exists(&["network", "inspect", &network]));
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,7 +1551,6 @@ fn pinned_image(reference: &str) -> String {
 const FLOCI_ENTRY: &str = r#"
 import { realm } from "vael:realm";
 import { floci } from "./providers/floci/mod.ts";
-import { http } from "vael:realm/http";
 
 const endpoint = "__ENDPOINT__";
 
@@ -1458,10 +1563,11 @@ floci.aws("floci/aws", {
 });
 
 realm.ephemeral("floci/probe", {
-    async open() {
-        const response = await http.get(`${endpoint}/`);
-        if (!response.ok) throw new Error("floci endpoint is not healthy");
-        return { status: response.status, endpoint };
+    open() {
+        return { endpoint };
+    },
+    close(outputs) {
+        if (outputs.endpoint !== endpoint) throw new Error("wrong close outputs");
     },
 });
 "#;
@@ -1503,20 +1609,40 @@ async fn floci_provider_live_lifecycle() {
         .apply(ExecutionMode::Reconcile, OnDrift::Autofix)
         .await
         .expect("apply");
-    assert_eq!(report.applied.len(), 2);
+    assert_eq!(report.applied.len(), 1);
     assert_eq!(
         docker_ok(&["inspect", "-f", "{{.State.Running}}", &name]),
         "true"
     );
 
-    // The ephemeral probe wrote the AWS-style endpoint response into state.
-    let sealed = scope_bytes(root.path(), "floci", "stage");
-    assert!(
-        sealed.contains("\"status\": 200"),
-        "probe did not observe the endpoint"
+    // Ephemeral operations open before persistent mutations, so the fresh
+    // endpoint's readiness is asserted after the Floci create hook completes.
+    assert_eq!(
+        reqwest::get(format!("{endpoint}/")).await.unwrap().status(),
+        200
     );
+    let backend = LocalFsBackend::new(root.path());
+    assert!(
+        backend
+            .read_resource("floci", "stage", "floci/probe")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !root
+            .path()
+            .join(
+                backend
+                    .resource_rel_path("floci", "stage", "floci/probe")
+                    .unwrap()
+            )
+            .exists()
+    );
+    let index = ResourceIndex::open(&root.path().join(".vrealm/index.sqlite")).unwrap();
+    assert!(index.get("floci/probe").unwrap().is_none());
+    drop(index);
 
     let destroyed = engine.destroy().await.expect("destroy");
-    assert_eq!(destroyed.records_removed, 2);
+    assert_eq!(destroyed.records_removed, 1);
     assert!(!docker_exists(&["inspect", &name]));
 }

@@ -44,6 +44,24 @@ impl fmt::Display for DriftBlock {
 /// A failure from loading, planning, applying, or destroying topology.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum EngineError {
+    /// Creation failed after successful replacement deletion.
+    #[error(
+        "replacement create failed for `{fqn}`; prior resource deleted and old state removed: {source}"
+    )]
+    RecreateFailed {
+        /// Fully-qualified resource name.
+        fqn: String,
+        /// Original creation failure.
+        source: Box<EngineError>,
+    },
+    /// Destroy stopped; only these deletions completed.
+    #[error("destroy stopped after completed deletions {completed:?}: {source}")]
+    DestroyFailed {
+        /// Names whose delete hook and state removal completed.
+        completed: Vec<String>,
+        /// Original hook failure.
+        source: Box<EngineError>,
+    },
     /// A planning-core error.
     #[error(transparent)]
     Core(#[from] CoreError),

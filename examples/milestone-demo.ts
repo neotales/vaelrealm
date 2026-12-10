@@ -1,26 +1,29 @@
+/// <reference path="../providers/types/vael-realm.d.ts" />
 import { realm } from "vael:realm";
 import { vault } from "vael:realm/vault";
-import { cloudflare } from "../providers/cloudflare/mod.ts";
 import { dockerProvider } from "../providers/docker/mod.ts";
 import { postgres } from "../providers/postgres/mod.ts";
-import { proxmox } from "../providers/proxmox/mod.ts";
 
-// Values are supplied by the deployment configuration, not embedded here.
-const config = realm.fromState("demo") as Record<string, string>;
-const dns = cloudflare.dnsRecord("demo/dns", {
-  token: vault.fromEnv("CLOUDFLARE_TOKEN"), zoneId: config.zoneId,
-  name: config.domain, type: "A", content: config.address,
-});
-const network = dockerProvider.network("demo/network", { name: "demo" });
+// Explicit, disposable local configuration; no pre-existing state exports.
+// Start the loopback PostgreSQL fixture in examples/README.md first.
+const config = {
+  network: "vrealm-demo",
+  container: "vrealm-demo-app",
+  image: "alpine:3.21",
+  database: "vrealm_demo",
+  postgres: { host: "127.0.0.1", port: 15432, user: "postgres", database: "postgres", allowLoopbackPlaintext: true },
+};
+
+const network = dockerProvider.network("demo/z-network", { name: config.network });
 const app = dockerProvider.container("demo/app", {
-  name: "demo-app", image: config.appImage, network: "demo",
+  name: config.container,
+  image: config.image,
+  cmd: ["sleep", "86400"],
+  network: config.network,
+  dependsOn: [network.fqn],
 });
 const db = postgres.database("demo/database", {
-  conn: { host: config.pgHost, user: config.pgUser, password: vault.fromEnv("PG_PASSWORD"), database: "postgres" },
-  name: "demo",
+  conn: { ...config.postgres, password: vault.fromEnv("PG_PASSWORD") },
+  name: config.database,
 });
-const vm = proxmox.qemuVm("demo/vm", {
-  baseUrl: config.pveUrl, tokenId: config.pveTokenId, secret: vault.fromEnv("PVE_TOKEN"),
-  node: config.pveNode, vmid: Number(config.vmid), config: { name: "demo-vm" },
-});
-realm.export({ dns: dns.output("id"), network: network.output("id"), app: app.output("id"), database: db.output("name"), vm: vm.output("vmid") });
+realm.export({ network: network.output("id"), app: app.output("id"), database: db.output("name") });

@@ -7,6 +7,7 @@ export interface ContainerProps {
   env?: Record<string, string | SecretRef>; labels?: Record<string, string>;
   ports?: Record<string, number>; network?: string;
   mounts?: Array<{ source: string; target: string; readOnly?: boolean }>;
+  dependsOn?: string[];
   driftPolicy?: DriftPolicy;
 }
 
@@ -14,7 +15,8 @@ export interface ContainerProps {
 export function container(fqn: string, props: ContainerProps) {
   return realm.resource<ContainerProps, { id: string; running: boolean }>(fqn, {
     type: "docker.container", inputs: props,
-    replaceOnChange: ["name", "image", "cmd", "ports", "network"],
+    dependsOn: props.dependsOn,
+    replaceOnChange: ["host", "name", "image", "cmd", "ports", "network", "env", "labels", "mounts", "dependsOn", "driftPolicy"],
     driftPolicy: props.driftPolicy,
     async create({ inputs }) {
       await docker.pullImage(inputs.image, { host: inputs.host });

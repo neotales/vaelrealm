@@ -183,3 +183,142 @@ fn full_local_lifecycle() {
     );
     assert_success(&unlock);
 }
+
+#[test]
+fn init_ignores_identity_without_clobbering_existing_rules() {
+    for existing in [None, Some("keep-me\n")] {
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        if let Some(existing) = existing {
+            fs::write(root.path().join(".gitignore"), existing).unwrap();
+        }
+        for _ in 0..2 {
+            assert_success(&vrealm(root.path(), &["init"]));
+            let output = Command::new("git")
+                .current_dir(root.path())
+                .args([
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "--",
+                    ".vrealm/identity.age",
+                ])
+                .output()
+                .unwrap();
+            assert_success(&output);
+            assert!(
+                stdout(&output).is_empty(),
+                "private identity is not ignored"
+            );
+        }
+        let rules = fs::read_to_string(root.path().join(".gitignore")).unwrap();
+        assert!(rules.starts_with(existing.unwrap_or("")));
+        assert_eq!(rules.lines().filter(|line| *line == ".vrealm/").count(), 1);
+    }
+}
+
+#[test]
+fn drift_exit_code_tracks_observed_and_missing_remote_on_tracked_resource() {
+    let root = tempfile::tempdir().unwrap();
+    assert_success(&vrealm(root.path(), &["init"]));
+    fs::write(root.path().join("vrealm.ts"), ENTRY).unwrap();
+    assert_success(&vrealm(root.path(), &["apply"]));
+    let clean = vrealm(root.path(), &["drift", "--exit-code", "--json"]);
+    assert_success(&clean);
+    let body: serde_json::Value = serde_json::from_str(&stdout(&clean)).unwrap();
+    assert_eq!(body["drifted"], false);
+    for (replacement, action) in [
+        (
+            "return { exists: true, outputs: { name: \"changed\" } };",
+            "drift",
+        ),
+        ("return { exists: false };", "drift"),
+    ] {
+        fs::write(
+            root.path().join("vrealm.ts"),
+            ENTRY.replace(
+                "return { exists: true, outputs: { name: \"thing\" } };",
+                replacement,
+            ),
+        )
+        .unwrap();
+        let drift = vrealm(root.path(), &["drift", "--exit-code", "--json"]);
+        assert_eq!(drift.status.code(), Some(2), "{}", stderr(&drift));
+        let body: serde_json::Value = serde_json::from_str(&stdout(&drift)).unwrap();
+        assert_eq!(body["drifted"], true);
+        assert_eq!(body["actions"][0]["action"], action);
+        let human = vrealm(root.path(), &["drift"]);
+        assert_success(&human);
+        assert!(!stdout(&human).contains("No changes."));
+    }
+}
+
+#[test]
+fn orphan_requires_explicit_state_forget() {
+    let root = tempfile::tempdir().unwrap();
+    assert_success(&vrealm(root.path(), &["init"]));
+    fs::write(root.path().join("vrealm.ts"), ENTRY).unwrap();
+    assert_success(&vrealm(root.path(), &["apply"]));
+    fs::write(
+        root.path().join("vrealm.ts"),
+        "import { realm } from 'vael:realm'; realm.export({});",
+    )
+    .unwrap();
+    let apply = vrealm(root.path(), &["apply"]);
+    assert_eq!(apply.status.code(), Some(1));
+    assert!(stderr(&apply).contains("state forget"));
+    assert!(stdout(&vrealm(root.path(), &["state", "list"])).contains("demo/thing"));
+    let forget = vrealm(root.path(), &["state", "forget", "demo/thing", "--json"]);
+    assert_success(&forget);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout(&forget)).unwrap()["forgotten"],
+        "demo/thing"
+    );
+    assert_success(&vrealm(root.path(), &["apply"]));
+    assert!(stdout(&vrealm(root.path(), &["state", "list"])).contains("No resources"));
+}
+
+#[test]
+fn typed_consumer_runs_against_embedded_host_not_only_ambient_types() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../providers/types/host-contract.test.ts");
+    for with_session in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        assert_success(&vrealm(root.path(), &["init"]));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vrealm"));
+        command
+            .current_dir(root.path())
+            .arg("apply")
+            .arg(&fixture)
+            .arg("--json")
+            // Explicit synthetic values only; no process-global env mutation.
+            .env("AWS_ACCESS_KEY_ID", "fixture-access-id")
+            .env("AWS_SECRET_ACCESS_KEY", "fixture-only-not-a-credential")
+            .env_remove("AWS_SESSION_TOKEN")
+            .env("AZURE_TENANT_ID", "fixture-tenant")
+            .env("AZURE_CLIENT_ID", "fixture-client")
+            .env("AZURE_CLIENT_SECRET", "fixture-only-not-a-credential");
+        if with_session {
+            command.env("AWS_SESSION_TOKEN", "fixture-only-not-a-session");
+        }
+        let output = command.output().unwrap();
+        assert_success(&output);
+        let body: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+        assert_eq!(body["applied"].as_array().unwrap().len(), 1);
+        assert_eq!(body["applied"][0]["fqn"], "contract/consumer");
+        let stored = vrealm(
+            root.path(),
+            &["state", "show", "contract/consumer", "--json"],
+        );
+        assert_success(&stored);
+        let body: serde_json::Value = serde_json::from_str(&stdout(&stored)).unwrap();
+        assert_eq!(body["outputs"]["sessionPresent"], with_session);
+    }
+}

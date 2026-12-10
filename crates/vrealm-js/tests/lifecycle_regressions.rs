@@ -1,0 +1,494 @@
+//! Public engine regressions for the M1 lifecycle contract.
+use std::{fs, sync::Arc};
+
+use serde_json::{Value, json};
+use vrealm_core::{InMemoryTelemetrySink, TelemetryEvent};
+use vrealm_js::{EngineConfig, EngineError, ExecutionMode, OnDrift, PlanAction, VrealmEngine};
+use vrealm_state::{AgeParty, LocalFsBackend, ResourceIndex, StateBackend};
+
+struct Fixture {
+    root: tempfile::TempDir,
+    engine: VrealmEngine,
+    sink: Arc<InMemoryTelemetrySink>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let sink = Arc::new(InMemoryTelemetrySink::new(256));
+        let engine = VrealmEngine::new(EngineConfig {
+            project: "test".into(),
+            stage: "dev".into(),
+            state_root: root.path().into(),
+            age_party: AgeParty::generate().unwrap(),
+            telemetry_sink: sink.clone(),
+        })
+        .unwrap();
+        Self { root, engine, sink }
+    }
+
+    async fn load(&mut self, source: &str) {
+        let entry = self.root.path().join("entry.ts");
+        fs::write(
+            &entry,
+            format!("import {{ realm }} from 'vael:realm';\n{source}"),
+        )
+        .unwrap();
+        self.engine.load(&entry).await.unwrap();
+    }
+
+    async fn apply(&mut self) {
+        self.engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap();
+    }
+
+    fn backend(&self) -> LocalFsBackend {
+        LocalFsBackend::new(self.root.path())
+    }
+
+    fn record(&self, fqn: &str) -> Option<Value> {
+        self.backend().read_resource("test", "dev", fqn).unwrap()
+    }
+
+    fn logs(&self) -> Vec<String> {
+        self.sink
+            .snapshot()
+            .into_iter()
+            .filter_map(|event| match event {
+                TelemetryEvent::Log { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn failed_delete_retains_record_and_reports_error() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"realm.resource("thing", {
+        type: "test.thing", inputs: {},
+        create() { return { outputs: { id: "old" } }; },
+        delete() { throw new Error("still in use"); },
+    });"#,
+    )
+    .await;
+    f.apply().await;
+    let before = f.record("thing");
+    let error = f.engine.destroy().await.unwrap_err();
+    assert!(error.to_string().contains("still in use"));
+    assert_eq!(f.record("thing"), before);
+}
+
+#[tokio::test]
+async fn partial_destroy_reports_only_completed_deletions_and_keeps_retry_state() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"
+        realm.resource("z-parent", { type: "test", inputs: {},
+            create() { return { outputs: {} }; },
+            delete() { throw new Error("parent refused"); } });
+        realm.resource("a-child", { type: "test", inputs: {}, dependsOn: ["z-parent"],
+            create() { return { outputs: {} }; }, delete() {} });
+    "#,
+    )
+    .await;
+    f.apply().await;
+    let error = f.engine.destroy().await.unwrap_err();
+    assert!(
+        matches!(error, EngineError::DestroyFailed { completed, .. } if completed == ["a-child"])
+    );
+    assert!(f.record("a-child").is_none());
+    assert!(f.record("z-parent").is_some());
+    let index = ResourceIndex::open(&f.root.path().join(".vrealm/index.sqlite")).unwrap();
+    assert!(index.get("a-child").unwrap().is_none());
+    assert!(index.get("z-parent").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn missing_delete_hook_refuses_destroy_and_replace_without_losing_state() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"realm.resource("thing", { type: "test", inputs: { name: "old" },
+        replaceOnChange: ["name"], create() { return { outputs: { id: "old" } }; } });"#,
+    )
+    .await;
+    f.apply().await;
+    let before = f.record("thing");
+    assert!(
+        f.engine
+            .destroy()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("delete")
+    );
+    assert_eq!(f.record("thing"), before);
+    f.load(
+        r#"realm.resource("thing", { type: "test", inputs: { name: "new" },
+        replaceOnChange: ["name"], create() { throw new Error("must not create"); } });"#,
+    )
+    .await;
+    let error = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("delete"));
+    assert!(!error.to_string().contains("must not create"));
+    assert_eq!(f.record("thing"), before);
+}
+
+#[tokio::test]
+async fn destroy_uses_reverse_dependency_order_not_names() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"
+    realm.resource("z-parent", { type: "test", inputs: {},
+        create() { return { outputs: {} }; },
+        delete() { realm.telemetry.log("info", "parent"); } });
+    realm.resource("a-child", { type: "test", inputs: {}, dependsOn: ["z-parent"],
+        create() { return { outputs: {} }; },
+        delete() { realm.telemetry.log("info", "child"); } });
+    "#,
+    )
+    .await;
+    f.apply().await;
+    let report = f.engine.destroy().await.unwrap();
+    assert_eq!(report.destroyed, ["a-child", "z-parent"]);
+    assert_eq!(f.logs(), ["child", "parent"]);
+}
+
+#[tokio::test]
+async fn orphan_has_stored_type_and_cannot_be_implicitly_forgotten() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"realm.resource("orphan", { type: "test.orphan", inputs: {},
+        create() { return { outputs: {} }; }, delete() {} });"#,
+    )
+    .await;
+    f.apply().await;
+    f.load("").await;
+    let plan = f
+        .engine
+        .plan(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert_eq!(plan.actions[0].resource_type, "test.orphan");
+    let error = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("vrealm state forget"));
+    assert!(f.engine.destroy().await.is_err());
+    assert!(f.record("orphan").is_some());
+}
+
+fn replacement(name: &str, fail_create: bool) -> String {
+    format!(
+        r#"
+    realm.resource("thing", {{ type: "test.thing", inputs: {{ name: "{name}" }},
+        replaceOnChange: ["name"],
+        create({{ inputs }}) {{
+            if ({fail_create}) throw new Error("create refused");
+            realm.telemetry.log("info", "create:" + inputs.name);
+            return {{ outputs: {{ id: inputs.name }} }};
+        }},
+        update() {{ throw new Error("replacement must never update"); }},
+        delete({{ inputs, state, outputs }}) {{
+            if (inputs.name !== state.id || outputs.id !== state.id) throw new Error("wrong old identity");
+            realm.telemetry.log("info", "delete:" + inputs.name);
+        }}
+    }});
+    "#
+    )
+}
+
+#[tokio::test]
+async fn replacement_deletes_old_identity_then_creates_new_identity() {
+    let mut f = Fixture::new();
+    f.load(&replacement("old", false)).await;
+    f.apply().await;
+    f.load(&replacement("new", false)).await;
+    let report = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert_eq!(report.applied[0].action, "replace");
+    assert_eq!(f.logs(), ["create:old", "delete:old", "create:new"]);
+    assert_eq!(f.record("thing").unwrap()["outputs"]["id"], "new");
+}
+
+#[tokio::test]
+async fn failed_replacement_create_removes_deleted_state_and_index_row() {
+    let mut f = Fixture::new();
+    f.load(&replacement("old", false)).await;
+    f.apply().await;
+    f.load(&replacement("new", true)).await;
+    let error = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("create refused"));
+    assert_eq!(f.logs(), ["create:old", "delete:old"]);
+    assert!(f.record("thing").is_none());
+    let index = ResourceIndex::open(&f.root.path().join(".vrealm/index.sqlite")).unwrap();
+    assert!(index.get("thing").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn fresh_output_reference_plans_applies_exports_and_then_is_noop() {
+    let mut f = Fixture::new();
+    f.load(r#"
+    const parent = realm.resource("z-parent", { type: "test.parent", inputs: {},
+        create() { return { outputs: { id: "parent-id" } }; }, delete() {} });
+    const child = realm.resource("a-child", { type: "test.child", inputs: { id: parent.output("id") },
+        read({ inputs, state }) {
+            if (inputs.id !== "parent-id") throw new Error("unresolved read");
+            return { exists: !!state, outputs: state };
+        },
+        create({ inputs }) {
+            if (inputs.id !== "parent-id") throw new Error("unresolved create");
+            return { outputs: { parent: inputs.id } };
+        }, delete() {} });
+    realm.export({ child: child.output("parent") });
+    "#).await;
+    let plan = f
+        .engine
+        .plan(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert!(
+        plan.actions
+            .iter()
+            .all(|step| matches!(step.action, PlanAction::Create))
+    );
+    f.apply().await;
+    assert_eq!(
+        f.backend().read_exports("test", "dev").unwrap(),
+        Some(json!({"child": "parent-id"}))
+    );
+    let report = f
+        .engine
+        .apply(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap();
+    assert!(report.applied.is_empty());
+}
+
+#[tokio::test]
+async fn ephemeral_outputs_are_memory_only_and_close_on_success_and_failure() {
+    for fail in [false, true] {
+        let mut f = Fixture::new();
+        f.load(&format!(
+            r#"
+        const session = realm.ephemeral("session", {{
+            open() {{ realm.telemetry.log("info", "open"); return {{ id: "session-id" }}; }},
+            close(outputs) {{
+                if (outputs.id !== "session-id") throw new Error("wrong close argument");
+                realm.telemetry.log("info", "close");
+            }}
+        }});
+        realm.resource("thing", {{ type: "test", inputs: {{ session: session.output("id") }},
+            read({{ inputs }}) {{
+                if (inputs.session !== "session-id") throw new Error("unresolved ephemeral");
+                return {{ exists: false }};
+            }},
+            create({{ inputs }}) {{
+                if ({fail}) throw new Error("mutation refused");
+                if (inputs.session !== "session-id") throw new Error("unresolved ephemeral");
+                return {{ outputs: {{ ok: true }} }};
+            }}, delete() {{}}
+        }});
+        "#
+        ))
+        .await;
+        f.engine
+            .plan(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap();
+        assert_eq!(f.logs(), ["open", "close"]);
+        let outcome = f
+            .engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await;
+        assert_eq!(outcome.is_err(), fail);
+        assert_eq!(f.logs(), ["open", "close", "open", "close"]);
+        assert!(f.record("session").is_none());
+        assert!(
+            !f.root
+                .path()
+                .join(
+                    f.backend()
+                        .resource_rel_path("test", "dev", "session")
+                        .unwrap()
+                )
+                .exists()
+        );
+        let index = ResourceIndex::open(&f.root.path().join(".vrealm/index.sqlite")).unwrap();
+        assert!(index.get("session").unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn from_state_reads_requested_scope_and_rejects_malformed_scope() {
+    let mut f = Fixture::new();
+    f.backend()
+        .write_exports("other", "stage", &json!({"id": "other-id"}))
+        .unwrap();
+    f.backend()
+        .write_exports("test", "dev", &json!({"id": "wrong-id"}))
+        .unwrap();
+    f.load(
+        r#"const value = realm.fromState("other@stage");
+        if (value.id !== "other-id") throw new Error("wrong scope");"#,
+    )
+    .await;
+    let entry = f.root.path().join("bad.ts");
+    for scope in [
+        "other",
+        "@stage",
+        "other@",
+        "other@stage@extra",
+        "../other@stage",
+    ] {
+        fs::write(
+            &entry,
+            format!("import {{ realm }} from 'vael:realm'; realm.fromState('{scope}');"),
+        )
+        .unwrap();
+        assert!(f.engine.load(&entry).await.is_err(), "accepted {scope}");
+    }
+}
+
+#[tokio::test]
+async fn docker_negotiates_older_and_newer_daemons_before_versioned_calls() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    for (advertised, expected) in [("1.48", "1.48"), ("1.55", "1.55"), ("1.99", "1.55")] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected_path = format!("/v{expected}/networks");
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut buf = [0; 4096];
+                    let count = stream.read(&mut buf).await.unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buf[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8(request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap().to_owned();
+                let (status, body) = if path == "/version" {
+                    (200, json!({"ApiVersion": advertised}).to_string())
+                } else if path == expected_path {
+                    (200, "[]".to_owned())
+                } else {
+                    (
+                        400,
+                        json!({"message": "client version too new"}).to_string(),
+                    )
+                };
+                paths.push(path);
+                stream.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+            paths
+        });
+        let mut f = Fixture::new();
+        f.load(&format!(
+            r#"
+            import {{ docker }} from "vael:realm/docker";
+            realm.resource("probe", {{ type: "test", inputs: {{}},
+                async read() {{
+                    const networks = await docker.listNetworks({{ host: "http://{address}" }});
+                    if (networks.length !== 0) throw new Error("unexpected networks");
+                    return {{ exists: false }};
+                }}
+            }});
+        "#
+        ))
+        .await;
+        let plan = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            f.engine.plan(ExecutionMode::Strict, OnDrift::Autofix),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(plan.actions[0].action, PlanAction::Create));
+        assert_eq!(
+            server.await.unwrap(),
+            ["/version", &format!("/v{expected}/networks")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_cleanup_unwinds_partial_open_and_preserves_original_failure() {
+    let mut f = Fixture::new();
+    f.load(
+        r#"
+        realm.ephemeral("a", {
+            open() { return { id: "opened" }; },
+            close(outputs) {
+                realm.telemetry.log("info", outputs.id);
+                throw new Error("cleanup failed");
+            }
+        });
+        realm.ephemeral("b", { open() { throw new Error("open failed"); } });
+    "#,
+    )
+    .await;
+    let error = f
+        .engine
+        .plan(ExecutionMode::Strict, OnDrift::Autofix)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("open failed"));
+    assert!(!error.to_string().contains("cleanup failed"));
+    assert_eq!(f.logs(), ["opened"]);
+    assert!(
+        f.backend()
+            .list_resources("test", "dev")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn transient_outputs_and_secret_handles_cannot_enter_exports() {
+    for source in [
+        r#"const transient = realm.ephemeral("session", {
+            open() { return { id: "transient-value" }; },
+            close() { realm.telemetry.log("info", "closed"); }
+        }); realm.export({ session: transient.output("id") });"#,
+        r#"realm.export({ secret: realm.secret("fixture-sensitive-value") });"#,
+    ] {
+        let mut f = Fixture::new();
+        f.load(source).await;
+        assert!(
+            f.engine
+                .apply(ExecutionMode::Strict, OnDrift::Autofix)
+                .await
+                .is_err()
+        );
+        assert!(f.backend().read_exports("test", "dev").unwrap().is_none());
+        assert!(
+            f.backend()
+                .list_resources("test", "dev")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

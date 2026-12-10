@@ -49,6 +49,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 vrealm-core = { path = "../vrealm-core" }
 vrealm-state = { path = "../vrealm-state" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

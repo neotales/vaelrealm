@@ -59,10 +59,27 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
             *export_state.exports.lock().expect("exports poisoned") = value;
             Ok(HostValue::Undefined)
         })
-        .with_sync_fn("readExports", move |_ctx, _args| {
+        .with_sync_fn("readExports", move |_ctx, args| {
+            let scope = argument_string(&args, 0, "fromState(project@stage)")?;
+            let (project, stage) = scope.split_once('@').ok_or_else(|| {
+                HostError::with_code("STATE_SCOPE", "fromState requires <project>@<stage>")
+            })?;
+            if [project, stage].iter().any(|part| {
+                part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+                    || *part == "."
+                    || *part == ".."
+            }) {
+                return Err(HostError::with_code(
+                    "STATE_SCOPE",
+                    "fromState requires valid <project>@<stage> segments",
+                ));
+            }
             let exports = from_state
                 .backend
-                .read_exports(&from_state.project, &from_state.stage)
+                .read_exports(project, stage)
                 .map_err(|error| {
                     HostError::with_code("STATE_ERROR", from_state.scrub(&error.to_string()))
                 })?;
@@ -208,13 +225,21 @@ fn register(
     };
 
     let mut registry = state.registry.lock().expect("registry poisoned");
-    if registry.contains_key(&fqn) {
+    let mut ephemerals = state.ephemerals.lock().expect("ephemerals poisoned");
+    if registry.contains_key(&fqn) || ephemerals.contains_key(&fqn) {
         return Err(HostError::with_code(
             "DUPLICATE_RESOURCE",
             format!("resource `{fqn}` is registered twice"),
         ));
     }
-    registry.insert(fqn.clone(), resource);
+    if ephemeral {
+        if resource.create.is_none() {
+            return Err(HostError::type_error("ephemeral requires an `open` hook"));
+        }
+        ephemerals.insert(fqn.clone(), resource);
+    } else {
+        registry.insert(fqn.clone(), resource);
+    }
     Ok(host_object([("fqn", HostValue::String(fqn))]))
 }
 
@@ -314,7 +339,7 @@ function resource(fqn, def) {
 
 function ephemeral(fqn, def) {
     native.registerEphemeral(fqn, def);
-    return { fqn };
+    return { fqn, output(key) { return { $vaelRef: fqn, path: [key] }; } };
 }
 
 function secret(value) {
@@ -333,8 +358,8 @@ function exportOutputs(value) {
     native.exportOutputs(value);
 }
 
-function fromState() {
-    return native.readExports();
+function fromState(scope) {
+    return native.readExports(scope);
 }
 
 function attributes(input) {

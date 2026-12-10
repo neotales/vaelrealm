@@ -75,10 +75,6 @@ pub(crate) struct RegisteredResource {
 
 /// State shared by every host module and the engine.
 pub(crate) struct RealmHostState {
-    /// Project scope.
-    pub project: String,
-    /// Stage scope.
-    pub stage: String,
     /// Process-local secret plaintext.
     pub arena: Mutex<SecretVaultArena>,
     /// Rust-owned execution authority; JavaScript cannot change it.
@@ -87,6 +83,8 @@ pub(crate) struct RealmHostState {
     pub redactor: Arc<SecretRedactor>,
     /// Resources captured in phase 1.
     pub registry: Mutex<BTreeMap<String, RegisteredResource>>,
+    /// Operation-scoped registrations; never persisted or indexed.
+    pub ephemerals: Mutex<BTreeMap<String, RegisteredResource>>,
     /// Outputs handed to `realm.export`.
     pub exports: Mutex<Value>,
     /// Telemetry sink.
@@ -106,20 +104,17 @@ impl RealmHostState {
     ///
     /// Returns a message when the HTTP transport cannot be built.
     pub(crate) fn new(
-        project: String,
-        stage: String,
         backend: Arc<dyn StateBackend + Send + Sync>,
         telemetry: Arc<dyn TelemetrySink>,
     ) -> Result<Self, String> {
         let http = http::HttpRuntime::new()
             .map_err(|error| format!("could not build the HTTP client: {error}"))?;
         Ok(Self {
-            project,
-            stage,
             arena: Mutex::new(SecretVaultArena::new()),
             phase: Arc::new(RwLock::new(ExecutionPhase::Load)),
             redactor: Arc::new(SecretRedactor::new()),
             registry: Mutex::new(BTreeMap::new()),
+            ephemerals: Mutex::new(BTreeMap::new()),
             exports: Mutex::new(Value::Null),
             telemetry,
             backend,

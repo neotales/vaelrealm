@@ -376,11 +376,11 @@ async fn redirects_return_directly_without_replaying_headers_or_body() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(serve(listener, state.clone()));
-    let root = TempRoot::new();
-    let entry = root.path().join("redirect.ts");
-    let mut engine = engine(&root);
     for insecure in [false, true] {
         for status in [302, 307] {
+            let root = TempRoot::new();
+            let entry = root.path().join("redirect.ts");
+            let mut engine = engine(&root);
             fs::write(
                 &entry,
                 format!(
@@ -668,7 +668,8 @@ async fn secret_and_ephemeral_rotations_update_remote_without_plaintext_state() 
           type: "test:widget",
           inputs: {{ password: realm.secret("{persistent}"),
                      bootstrap: realm.ephemeralSecret("{ephemeral}"), revision: 1 }},
-          create: send, update: send, async read() {{ return null; }}
+          create: send, update: send, async read() {{ return null; }},
+          async delete() {{ await http.del("http://{address}/widget"); }}
         }});
     "#
         )

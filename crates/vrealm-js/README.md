@@ -14,9 +14,11 @@ plans and applies them.
 | `vael:realm/sql` | `sql.pgExec`, `sql.pgQuery`, `sql.pgSetRolePassword` | `neotales-dbapi-postgres` |
 | `vael:realm/vault` | `vault.getUri`, `vault.fromEnv`, `vault.awsFromEnv`, `vault.azureFromEnv` | `neotales-vaults` |
 
-Every module keeps secret plaintext in Rust. JavaScript only ever sees opaque
+Secret inputs registered with the vault/secret helpers stay in Rust. JavaScript sees opaque
 handles (`{"$vaelSecret": "…"}` / `{"$vaelEphemeralSecret": "…"}`), and host
-operations materialize them immediately before a wire send.
+operations materialize them immediately before a wire send. Ordinary input strings,
+provider outputs and exports are not automatically sealed. Use only trusted,
+single-writer, disposable fixtures without sensitive outputs.
 
 Rust enforces the execution phase: load denies HTTP/Docker/SQL transport;
 plan/drift (including apply's preliminary reads) deny mutations. SQL queries run
@@ -39,7 +41,17 @@ a positive integer when supplied.
 2. `plan`, `apply`, `drift`, and `destroy` read stored state from
    `LocalFsBackend`, coalesce `batchRead` calls per resource type, diff with
    `vrealm_core::diff_resource`, and mutate only what the plan permits. State is
-   sealed with `FieldCipher`; unchanged ciphertext is preserved.
+sealed with `FieldCipher`; unchanged ciphertext is preserved.
+
+Ephemeral registrations are a separate, operation-scoped registry: open before
+plan/apply/destroy hooks, close in reverse order on success or failure, never
+write a resource file or index entry. Plan opens remain read-only and may not
+depend on persistent resources; supply connection configuration explicitly.
+`close` receives the raw open outputs, not a resource context.
+
+Docker connections negotiate `min(client, daemon)` via unversioned `/version`
+before any versioned operation. Scope exports resolve output references;
+`fromState("project@stage")` selects exactly that scope and returns null if absent.
 
 `apply` is fail-closed: a single `PlanAction::DriftError` aborts the run with
 `EngineError::DriftBlocked` before any mutation is sent.

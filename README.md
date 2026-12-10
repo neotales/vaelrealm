@@ -7,7 +7,9 @@ Vaelrealm (`vrealm`) is a stateful infrastructure engine. It plans a resource gr
 - `crates/vrealm-core` — resource IR, deterministic DAG planner, secret handles, telemetry hooks
 - `crates/vrealm-state` — multi-recipient `scope.key.age`, field AEAD, local filesystem backend, rebuildable SQLite index
 - `crates/vrealm-js` — embedded QuickJS host modules (`vael:realm*`) and the two-phase engine
-- `apps/vrealm` — the `vrealm` command-line interface
+- [CLI](apps/vrealm/README.md) — commands, identity and exit codes
+- [Providers](providers/README.md) — local TypeScript imports and qualification limits
+- [Examples](examples/README.md) — fresh-scope local demo, setup and cleanup
 
 ## Build and test
 

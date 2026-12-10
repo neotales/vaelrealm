@@ -168,6 +168,11 @@ struct StateArgs {
 
 #[derive(Debug, Subcommand)]
 enum StateCommand {
+    /// Forget a tracked resource without deleting its remote object.
+    Forget {
+        /// Fully-qualified resource name.
+        fqn: String,
+    },
     /// List tracked fully-qualified names.
     List,
     /// Print one stored resource document (secrets remain sealed).
@@ -265,6 +270,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
 fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode> {
     fs::create_dir_all(&args.dir)?;
+    ensure_private_gitignore(&args.dir)?;
     let identity_path = resolve_identity_path(identity_override, &args.dir);
     let party = if identity_path.exists() {
         AgeParty::from_private_key(&read_private_key(&identity_path)?)?
@@ -311,6 +317,35 @@ fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<ExitCode>
     Ok(ExitCode::SUCCESS)
 }
 
+fn ensure_private_gitignore(dir: &Path) -> Result<()> {
+    let path = dir.join(".gitignore");
+    let existing = match fs::read_to_string(&path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut covered = false;
+    for line in existing.lines().map(str::trim) {
+        if line == ".vrealm/" || line == "/.vrealm/" {
+            covered = true;
+        } else if line.starts_with('!') {
+            // A later exception may reopen the private directory.
+            covered = false;
+        }
+    }
+    if !covered {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            writeln!(file)?;
+        }
+        writeln!(file, ".vrealm/")?;
+    }
+    Ok(())
+}
+
 async fn plan(identity_override: &Option<PathBuf>, args: PlanArgs) -> Result<ExitCode> {
     let mut engine = load_engine(
         identity_override,
@@ -351,7 +386,7 @@ async fn drift(identity_override: &Option<PathBuf>, args: DriftArgs) -> Result<E
     )
     .await?;
     let plan = engine.drift().await?;
-    let drifted = !plan.is_noop();
+    let drifted = plan.has_drift();
     if args.json {
         let mut body = plan_json(&args.scope, &plan);
         body["drifted"] = Value::Bool(drifted);
@@ -398,6 +433,33 @@ fn state(args: StateArgs) -> Result<ExitCode> {
     let project = args.project.as_str();
     let stage = args.stage.as_str();
     match args.command {
+        StateCommand::Forget { fqn } => {
+            let lease = backend.acquire_lock(
+                project,
+                stage,
+                "vrealm-state",
+                "forget",
+                std::time::Duration::from_secs(300),
+            )?;
+            let outcome = (|| -> Result<()> {
+                if backend.read_resource(project, stage, &fqn)?.is_none() {
+                    return Err(io::Error::other("resource is not tracked").into());
+                }
+                backend.delete_resource(project, stage, &fqn)?;
+                backend.write_exports(project, stage, &json!({}))?;
+                let mut index = ResourceIndex::open(&root.join(".vrealm/index.sqlite"))?;
+                index.rebuild_from_backend(&backend, project, stage)?;
+                Ok(())
+            })();
+            let released = backend.release_lock(project, stage, &lease);
+            outcome?;
+            released?;
+            if args.json {
+                print_json(&json!({ "forgotten": fqn, "remoteDeleted": false }));
+            } else {
+                println!("Forgot {fqn}; remote object was not deleted.");
+            }
+        }
         StateCommand::List => {
             let names = backend.list_resources(project, stage)?;
             if args.json {
@@ -568,7 +630,7 @@ fn print_plan_human(scope: &ScopeArgs, plan: &ExecutionPlan) {
         };
         println!("  {marker} {label:<10} {}{detail}", step.fqn);
     }
-    if plan.is_noop() {
+    if !plan.has_drift() {
         println!("No changes.");
     } else {
         let summary = counts

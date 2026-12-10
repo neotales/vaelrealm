@@ -3,16 +3,18 @@ declare module "vael:realm" {
   export interface EphemeralSecretRef { readonly $vaelEphemeralSecret: string }
   export interface ValueRef { readonly $vaelRef: string; readonly path: string[] }
   export type DriftPolicy = "autofix" | "error" | "observe" | "recreate" | { ignoreFields: string[] };
-  export interface ResourceContext<I = Record<string, unknown>, S = Record<string, unknown>> { fqn: string; type: string; inputs: I; state: S | null; etag?: string }
+  export interface ResourceContext<I = Record<string, unknown>, S = Record<string, unknown>> { fqn: string; type: string; inputs: I; state: S | null; outputs: S | null; etag: string }
   export interface ReadResult<I = Record<string, unknown>, S = Record<string, unknown>> { exists: boolean; unchanged?: boolean; outputs?: S; observedInputs?: Partial<I>; etag?: string }
   export interface ResourceHandle { fqn: string; output(key: string): ValueRef }
   export const realm: {
-    resource<I, S>(fqn: string, def: { type: string; inputs: I; dependsOn?: string[]; aliases?: string[]; replaceOnChange?: string[]; driftPolicy?: DriftPolicy; refreshTtlSecs?: number; create(ctx: ResourceContext<I, S>): Promise<{ outputs: S; etag?: string }>; read(ctx: ResourceContext<I, S>): Promise<ReadResult<I, S>>; update?(ctx: ResourceContext<I, S>): Promise<{ outputs: S; etag?: string }>; delete(ctx: ResourceContext<I, S>): Promise<void>; batchRead?(items: Array<{ fqn: string; inputs: I; state: S | null; etag?: string }>): Promise<Record<string, ReadResult<I, S>>> }): ResourceHandle;
-    ephemeral(fqn: string, def: { open(): Promise<Record<string, unknown>>; close?(outputs: Record<string, unknown>): Promise<void> }): void;
+    resource<I, S>(fqn: string, def: { type: string; inputs: I; dependsOn?: string[]; aliases?: string[]; replaceOnChange?: string[]; driftPolicy?: DriftPolicy; refreshTtlSecs?: number; create(ctx: ResourceContext<I, S>): { outputs: S; etag?: string } | Promise<{ outputs: S; etag?: string }>; read?(ctx: ResourceContext<I, S>): ReadResult<I, S> | Promise<ReadResult<I, S>>; update?(ctx: ResourceContext<I, S>): { outputs: S; etag?: string } | Promise<{ outputs: S; etag?: string }>; delete?(ctx: ResourceContext<I, S>): void | Promise<void>; batchRead?(items: Array<ResourceContext<I, S>>): Record<string, ReadResult<I, S>> | Promise<Record<string, ReadResult<I, S>>> }): ResourceHandle;
+    /** Opens once per plan/apply/destroy operation, closes in reverse order on success or failure. Never persisted. Plan opens remain read-only. */
+    ephemeral<S extends Record<string, unknown>>(fqn: string, def: { open(): S | Promise<S>; close?(outputs: S): void | Promise<void> }): ResourceHandle;
     secret(value: string): SecretRef; ephemeralSecret(value: string): EphemeralSecretRef;
     ref(fqn: string, ...path: string[]): ValueRef; export(values: Record<string, unknown>): void;
-    fromState(scope: string): Record<string, unknown>;
-    telemetry: { span<T>(name: string, attrs: Record<string, string>, fn: () => Promise<T> | T): Promise<T>; counter(name: string, value: number, attrs?: Record<string, string>): void; histogram(name: string, value: number, attrs?: Record<string, string>): void; log(level: "debug" | "info" | "warn" | "error", message: string, attrs?: Record<string, string>): void };
+    /** Reads exports for project@stage; null if absent. Malformed scopes throw. */
+    fromState(scope: string): Record<string, unknown> | null;
+    telemetry: { span<T>(name: string, attrs: Record<string, string>, fn: () => T): T; counter(name: string, value: number, attrs?: Record<string, string>): void; histogram(name: string, value: number, attrs?: Record<string, string>): void; log(level: "debug" | "info" | "warn" | "error", message: string, attrs?: Record<string, string>): void };
   };
 }
 declare module "vael:realm/http" {
@@ -39,6 +41,12 @@ declare module "vael:realm/sql" {
   export const sql: { pgExec(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rowsAffected: number }>; pgQuery(conn: PgConnOpts, query: string, params?: Array<string | number | boolean | null | SecretRef>): Promise<{ rows: Array<Record<string, unknown>> }>; pgSetRolePassword(conn: PgConnOpts, roleName: string, password: string | SecretRef): Promise<{ rowsAffected: number }> };
 }
 declare module "vael:realm/vault" {
-  import type { SecretRef } from "vael:realm";
-  export const vault: { getUri(uri: string): Promise<SecretRef>; fromEnv(varName: string): SecretRef; awsFromEnv(): Promise<{ accessKeyId: SecretRef; secretAccessKey: SecretRef; sessionToken?: SecretRef; region?: string }>; azureFromEnv(): Promise<{ token: SecretRef }> };
+  import type { SecretRef, EphemeralSecretRef } from "vael:realm";
+  export const vault: {
+    /** Synchronous. Requires an embedder-configured vault driver; unavailable in the stock CLI. */
+    getUri(uri: string): SecretRef;
+    fromEnv(varName: string): SecretRef;
+    awsFromEnv(): { accessKeyId: string; secretAccessKey: SecretRef; sessionToken: EphemeralSecretRef | null };
+    azureFromEnv(): { tenantId: string; clientId: string; clientSecret: SecretRef };
+  };
 }

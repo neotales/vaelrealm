@@ -66,6 +66,14 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
+    /// True for any observed or planned difference, including observe-only drift.
+    #[must_use]
+    pub fn has_drift(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|step| !matches!(step.action, PlanAction::Noop))
+    }
+
     /// True when any step is a hard drift failure.
     #[must_use]
     pub fn has_drift_error(&self) -> bool {
@@ -209,6 +217,8 @@ pub struct VrealmEngine {
     host: Arc<RealmHostState>,
     runtime: Option<Runtime>,
     registry: BTreeMap<String, RegisteredResource>,
+    ephemeral_outputs: BTreeMap<String, Value>,
+    opened_ephemerals: Vec<RegisteredResource>,
     loaded: Option<LoadedTopology>,
     scope: Option<ScopeState>,
 }
@@ -223,13 +233,8 @@ impl VrealmEngine {
     pub fn new(config: EngineConfig) -> Result<Self, EngineError> {
         let backend = Arc::new(LocalFsBackend::new(config.state_root.clone()));
         let host = Arc::new(
-            RealmHostState::new(
-                config.project.clone(),
-                config.stage.clone(),
-                backend.clone(),
-                Arc::clone(&config.telemetry_sink),
-            )
-            .map_err(EngineError::InvalidArgument)?,
+            RealmHostState::new(backend.clone(), Arc::clone(&config.telemetry_sink))
+                .map_err(EngineError::InvalidArgument)?,
         );
         Ok(Self {
             config,
@@ -237,6 +242,8 @@ impl VrealmEngine {
             host,
             runtime: None,
             registry: BTreeMap::new(),
+            ephemeral_outputs: BTreeMap::new(),
+            opened_ephemerals: Vec::new(),
             loaded: None,
             scope: None,
         })
@@ -266,11 +273,15 @@ impl VrealmEngine {
             .map_err(|error| EngineError::Load(error.to_string()))?;
 
         self.registry = self.host.snapshot_registry();
-        let specs = self.registry.values().map(spec_of).collect::<Vec<_>>();
+        let specs = self.all_specs();
         let graph = ResourceGraph::try_from_specs(specs)?;
         let topology = LoadedTopology {
             resources: self.registry.keys().cloned().collect(),
-            apply_order: graph.apply_order(),
+            apply_order: graph
+                .apply_order()
+                .into_iter()
+                .filter(|fqn| self.registry.contains_key(fqn))
+                .collect(),
         };
         self.runtime = Some(runtime);
         self.loaded = Some(topology.clone());
@@ -288,8 +299,12 @@ impl VrealmEngine {
         mode: ExecutionMode,
         on_drift: OnDrift,
     ) -> Result<ExecutionPlan, EngineError> {
-        let (plan, _steps) = self.plan_inner(mode, on_drift).await?;
-        Ok(plan)
+        let _phase = self.host.enter_phase(ExecutionPhase::Plan);
+        let outcome = match self.open_ephemerals().await {
+            Ok(()) => self.plan_inner(mode, on_drift).await.map(|(plan, _)| plan),
+            Err(error) => Err(error),
+        };
+        self.finish_ephemerals(outcome).await
     }
 
     /// Reads live state and never writes.
@@ -316,7 +331,12 @@ impl VrealmEngine {
     ) -> Result<ApplyReport, EngineError> {
         self.require_loaded()?;
         let lease = self.acquire_lock("apply")?;
-        let outcome = self.apply_inner(mode, on_drift).await;
+        let _phase = self.host.enter_phase(ExecutionPhase::Apply);
+        let outcome = match self.open_ephemerals().await {
+            Ok(()) => self.apply_inner(mode, on_drift).await,
+            Err(error) => Err(error),
+        };
+        let outcome = self.finish_ephemerals(outcome).await;
         self.release_lock(&lease);
         outcome
     }
@@ -324,7 +344,7 @@ impl VrealmEngine {
     /// Destroys every stored resource under an exclusive scope lock.
     ///
     /// Resources still present in the loaded code are removed through their
-    /// `delete` hook; records with no current hook are dropped from state only.
+    /// `delete` hook. Missing declarations or hooks are errors, never implicit forgets.
     ///
     /// # Errors
     ///
@@ -333,7 +353,11 @@ impl VrealmEngine {
         let _phase = self.host.enter_phase(ExecutionPhase::Destroy);
         self.require_loaded()?;
         let lease = self.acquire_lock("destroy")?;
-        let outcome = self.destroy_inner().await;
+        let outcome = match self.open_ephemerals().await {
+            Ok(()) => self.destroy_inner().await,
+            Err(error) => Err(error),
+        };
+        let outcome = self.finish_ephemerals(outcome).await;
         self.release_lock(&lease);
         outcome
     }
@@ -347,6 +371,13 @@ impl VrealmEngine {
             .clear();
         *self.host.exports.lock().expect("exports poisoned") = Value::Null;
         self.registry.clear();
+        self.host
+            .ephemerals
+            .lock()
+            .expect("ephemerals poisoned")
+            .clear();
+        self.ephemeral_outputs.clear();
+        self.opened_ephemerals.clear();
         self.loaded = None;
         self.runtime = None;
         self.scope = None;
@@ -357,6 +388,84 @@ impl VrealmEngine {
             Ok(())
         } else {
             Err(EngineError::NotLoaded)
+        }
+    }
+
+    fn all_specs(&self) -> Vec<ResourceSpec> {
+        self.registry
+            .values()
+            .chain(
+                self.host
+                    .ephemerals
+                    .lock()
+                    .expect("ephemerals poisoned")
+                    .values(),
+            )
+            .map(spec_of)
+            .collect()
+    }
+
+    async fn open_ephemerals(&mut self) -> Result<(), EngineError> {
+        self.require_loaded()?;
+        let ephemerals = self
+            .host
+            .ephemerals
+            .lock()
+            .expect("ephemerals poisoned")
+            .clone();
+        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        for fqn in graph.apply_order() {
+            let Some(resource) = ephemerals.get(&fqn) else {
+                continue;
+            };
+            if graph
+                .dependencies_of(&fqn)
+                .is_some_and(|deps| deps.iter().any(|dep| self.registry.contains_key(dep)))
+            {
+                return Err(EngineError::InvalidResource {
+                    fqn,
+                    message: "ephemeral open cannot depend on a persistent resource; supply its connection configuration explicitly".into(),
+                });
+            }
+            let ctx = read_context(&self.host, resource, &self.ephemeral_outputs, "")?;
+            let value = self
+                .call_hook(
+                    &resource.fqn,
+                    resource.create.expect("validated open"),
+                    json_to_host(&ctx),
+                )
+                .await?;
+            self.ephemeral_outputs.insert(fqn, value);
+            self.opened_ephemerals.push(resource.clone());
+        }
+        Ok(())
+    }
+
+    async fn finish_ephemerals<T>(
+        &mut self,
+        outcome: Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let mut cleanup_error = None;
+        while let Some(resource) = self.opened_ephemerals.pop() {
+            if let Some(close) = resource.delete {
+                let outputs = self
+                    .ephemeral_outputs
+                    .get(&resource.fqn)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if let Err(error) = self
+                    .call_hook(&resource.fqn, close, json_to_host(&outputs))
+                    .await
+                {
+                    cleanup_error.get_or_insert(error);
+                }
+            }
+        }
+        self.ephemeral_outputs.clear();
+        // Always close every opened resource, but never mask the original failure.
+        match outcome {
+            Err(error) => Err(error),
+            Ok(value) => cleanup_error.map_or(Ok(value), Err),
         }
     }
 
@@ -399,8 +508,12 @@ impl VrealmEngine {
             .iter()
             .map(|spec| (spec.fqn.clone(), spec.clone()))
             .collect();
-        let graph = ResourceGraph::try_from_specs(specs)?;
-        let order = graph.apply_order();
+        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        let order: Vec<String> = graph
+            .apply_order()
+            .into_iter()
+            .filter(|fqn| registry.contains_key(fqn))
+            .collect();
 
         let mut priors = BTreeMap::new();
         for fqn in registry.keys() {
@@ -427,10 +540,11 @@ impl VrealmEngine {
             })
             .collect::<Result<_, StateError>>()?;
 
-        let outputs: BTreeMap<String, Value> = priors
+        let mut outputs: BTreeMap<String, Value> = priors
             .iter()
             .map(|(fqn, record)| (fqn.clone(), record.outputs.clone()))
             .collect();
+        outputs.extend(self.ephemeral_outputs.clone());
 
         let mut current_hashes: BTreeMap<String, String> = BTreeMap::new();
         for fqn in &order {
@@ -456,6 +570,11 @@ impl VrealmEngine {
 
         for fqn in &order {
             let resource = &registry[fqn.as_str()];
+            // Uncreated dependencies remain symbolic $vaelRef placeholders in
+            // the spec/hash. A read with invented inputs would be misleading.
+            if has_pending_ref(&resource.inputs, &outputs) {
+                continue;
+            }
             let prior = priors.get(fqn);
             let deps = graph.dependencies_of(fqn).cloned().unwrap_or_default();
             let deps_unchanged = deps.iter().all(|dependency| {
@@ -593,8 +712,7 @@ impl VrealmEngine {
             });
         }
 
-        // Orphans: present in state, absent from code. Reverse lexical order is
-        // the deterministic reverse of the stored (sorted) listing.
+        // Orphans are descriptive only: apply refuses them before any mutation.
         let mut orphans: Vec<String> = stored
             .into_iter()
             .filter(|fqn| !registry.contains_key(fqn))
@@ -626,6 +744,7 @@ impl VrealmEngine {
                         .spec
                         .as_ref()
                         .map(|spec| spec.resource_type.clone())
+                        .or_else(|| step.prior.as_ref().map(|prior| prior.resource_type.clone()))
                         .unwrap_or_default(),
                     action: step.action.clone(),
                 })
@@ -640,6 +759,12 @@ impl VrealmEngine {
         on_drift: OnDrift,
     ) -> Result<ApplyReport, EngineError> {
         let (plan, steps) = self.plan_inner(mode, on_drift).await?;
+        if let Some(step) = steps
+            .iter()
+            .find(|step| matches!(step.action, PlanAction::Delete))
+        {
+            return Err(orphan_error(&step.fqn));
+        }
         if plan.has_drift_error() {
             return Err(EngineError::DriftBlocked(drift_block(&steps)));
         }
@@ -653,20 +778,14 @@ impl VrealmEngine {
                     .map(|prior| (step.fqn.clone(), prior.outputs.clone()))
             })
             .collect();
+        outputs.extend(self.ephemeral_outputs.clone());
 
         let mut report = ApplyReport::default();
         for step in &steps {
             let label = match &step.action {
                 PlanAction::Noop | PlanAction::DriftObserved { .. } => continue,
                 PlanAction::Delete => {
-                    // Orphans have no current hook; remove their record only.
-                    self.backend.delete_resource(
-                        &self.config.project,
-                        &self.config.stage,
-                        &step.fqn,
-                    )?;
-                    report.resources_written += 1;
-                    continue;
+                    return Err(orphan_error(&step.fqn));
                 }
                 PlanAction::DriftError { .. } => {
                     return Err(EngineError::DriftBlocked(drift_block(&steps)));
@@ -689,7 +808,15 @@ impl VrealmEngine {
                 .as_ref()
                 .map(|prior| prior.etag.as_str())
                 .unwrap_or_default();
-            let mutated = self.mutate(&resource, &step.action, &outputs, etag).await?;
+            let mutated = if matches!(step.action, PlanAction::Replace { .. })
+                || (matches!(step.action, PlanAction::DriftAutofix { .. })
+                    && resource.update.is_none())
+            {
+                self.recreate(&resource, step.prior.as_ref(), &outputs)
+                    .await?
+            } else {
+                self.mutate(&resource, &step.action, &outputs, etag).await?
+            };
             let serial = self.persist(step, &mutated)?;
             outputs.insert(step.fqn.clone(), mutated.outputs);
             report.applied.push(AppliedChange {
@@ -700,7 +827,7 @@ impl VrealmEngine {
             report.resources_written += 1;
         }
 
-        self.write_exports()?;
+        self.write_exports(&outputs)?;
         if report.resources_written > 0 {
             self.update_index()?;
         }
@@ -750,28 +877,20 @@ impl VrealmEngine {
                     .await
                     .map(interpret_mutation)
             }
-            PlanAction::Replace { .. } | PlanAction::DriftAutofix { .. } => {
-                if let Some(handle) = resource.update {
-                    return self
-                        .call_hook(&resource.fqn, handle, ctx_host)
-                        .await
-                        .map(interpret_mutation);
-                }
-                // No update hook: recreate through delete then create.
-                if let Some(handle) = resource.delete {
-                    self.call_hook(&resource.fqn, handle, ctx_host.clone())
-                        .await?;
-                }
+            PlanAction::DriftAutofix { .. } => {
                 let handle = resource
-                    .create
+                    .update
                     .ok_or_else(|| EngineError::InvalidResource {
                         fqn: resource.fqn.clone(),
-                        message: "recreate requires a `create` hook".to_owned(),
+                        message: "autofix requires an `update` hook or recreation".to_owned(),
                     })?;
                 self.call_hook(&resource.fqn, handle, ctx_host)
                     .await
                     .map(interpret_mutation)
             }
+            PlanAction::Replace { .. } => Err(EngineError::InvalidArgument(
+                "replacement requires prior state and delete/create".into(),
+            )),
             PlanAction::Noop | PlanAction::DriftObserved { .. } | PlanAction::Delete => {
                 Ok(HookOutput {
                     outputs: Value::Null,
@@ -782,6 +901,78 @@ impl VrealmEngine {
                 "drift error cannot be executed".to_owned(),
             )),
         }
+    }
+
+    async fn recreate(
+        &mut self,
+        resource: &RegisteredResource,
+        prior: Option<&ResourceRecord>,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Result<HookOutput, EngineError> {
+        // Validate both hooks before deleting anything.
+        if resource.create.is_none() {
+            return Err(EngineError::InvalidResource {
+                fqn: resource.fqn.clone(),
+                message: "replacement requires a `create` hook".into(),
+            });
+        }
+        if let Some(prior) = prior {
+            self.delete_prior(resource, prior, outputs).await?;
+            self.remove_record(&resource.fqn)?;
+        }
+        let mut remaining = outputs.clone();
+        remaining.remove(&resource.fqn);
+        self.mutate(resource, &PlanAction::Create, &remaining, "")
+            .await
+            .map_err(|source| EngineError::RecreateFailed {
+                fqn: resource.fqn.clone(),
+                source: Box::new(source),
+            })
+    }
+
+    async fn delete_prior(
+        &mut self,
+        resource: &RegisteredResource,
+        prior: &ResourceRecord,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Result<(), EngineError> {
+        let delete = resource
+            .delete
+            .ok_or_else(|| EngineError::InvalidResource {
+                fqn: resource.fqn.clone(),
+                message: "deletion requires a `delete` hook; state retained".into(),
+            })?;
+        self.ensure_scope()?;
+        let scope = self.scope.as_ref().expect("scope loaded");
+        let cipher = FieldCipher::new(
+            &self.config.project,
+            &self.config.stage,
+            &resource.fqn,
+            &scope.kid,
+            &scope.dek,
+        );
+        let opened = cipher.open_json(&prior.inputs)?;
+        let inputs = restore_handles(&self.host, &opened, &resource.inputs)?;
+        let inputs = self
+            .host
+            .resolve_refs(&inputs, outputs)
+            .map_err(EngineError::InvalidArgument)?;
+        let ctx = json!({
+            "fqn": resource.fqn, "type": prior.resource_type, "inputs": inputs,
+            "state": prior.outputs, "outputs": prior.outputs, "etag": prior.etag,
+        });
+        self.call_hook(&resource.fqn, delete, json_to_host(&ctx))
+            .await?;
+        Ok(())
+    }
+
+    fn remove_record(&self, fqn: &str) -> Result<(), EngineError> {
+        self.backend
+            .delete_resource(&self.config.project, &self.config.stage, fqn)?;
+        // A completed deletion is durable even if a later hook fails.
+        self.backend
+            .write_exports(&self.config.project, &self.config.stage, &json!({}))?;
+        self.update_index()
     }
 
     async fn call_hook(
@@ -872,7 +1063,6 @@ impl VrealmEngine {
     }
 
     async fn destroy_inner(&mut self) -> Result<DestroyReport, EngineError> {
-        let host = Arc::clone(&self.host);
         let backend = Arc::clone(&self.backend);
         let stored = backend.list_resources(&self.config.project, &self.config.stage)?;
 
@@ -884,38 +1074,31 @@ impl VrealmEngine {
                 priors.insert(fqn.clone(), resource_record(body)?);
             }
         }
-        let outputs: BTreeMap<String, Value> = priors
+        let mut outputs: BTreeMap<String, Value> = priors
             .iter()
             .map(|(fqn, record)| (fqn.clone(), record.outputs.clone()))
             .collect();
+        outputs.extend(self.ephemeral_outputs.clone());
 
-        let mut order = stored.clone();
-        order.sort();
-        order.reverse();
+        if let Some(fqn) = stored.iter().find(|fqn| !self.registry.contains_key(*fqn)) {
+            return Err(orphan_error(fqn));
+        }
+        let graph = ResourceGraph::try_from_specs(self.all_specs())?;
+        let order = graph.destroy_order();
 
         let mut report = DestroyReport::default();
         for fqn in order {
-            if let Some(resource) = self.registry.get(&fqn).cloned()
-                && let Some(handle) = resource.delete
-            {
-                let inputs = resolved_inputs(&host, &resource, &outputs)?;
-                let state = outputs.get(&fqn).cloned().unwrap_or(Value::Null);
-                let etag = priors
-                    .get(&fqn)
-                    .map(|record| record.etag.clone())
-                    .unwrap_or_default();
-                let ctx = json!({
-                    "fqn": resource.fqn,
-                    "type": resource.resource_type,
-                    "inputs": inputs,
-                    "state": state,
-                    "outputs": state,
-                    "etag": etag,
-                });
-                let _ = self.call_hook(&fqn, handle, json_to_host(&ctx)).await;
-            }
-            self.backend
-                .delete_resource(&self.config.project, &self.config.stage, &fqn)?;
+            let Some(prior) = priors.get(&fqn) else {
+                continue;
+            };
+            let resource = self.registry[&fqn].clone();
+            self.delete_prior(&resource, prior, &outputs)
+                .await
+                .map_err(|source| EngineError::DestroyFailed {
+                    completed: report.destroyed.clone(),
+                    source: Box::new(source),
+                })?;
+            self.remove_record(&fqn)?;
             report.destroyed.push(fqn);
             report.records_removed += 1;
         }
@@ -927,13 +1110,32 @@ impl VrealmEngine {
         Ok(report)
     }
 
-    fn write_exports(&self) -> Result<(), EngineError> {
+    fn write_exports(&self, outputs: &BTreeMap<String, Value>) -> Result<(), EngineError> {
         let exports = self.host.exports.lock().expect("exports poisoned").clone();
+        if contains_marker(&exports, &|value| {
+            value
+                .get("$vaelRef")
+                .and_then(Value::as_str)
+                .is_some_and(|fqn| self.ephemeral_outputs.contains_key(fqn))
+        }) {
+            return Err(EngineError::InvalidArgument(
+                "ephemeral outputs are operation-scoped and cannot be exported".into(),
+            ));
+        }
         let body = if exports.is_null() {
             serde_json::json!({})
         } else {
-            exports
+            self.host
+                .resolve_refs(&exports, outputs)
+                .map_err(EngineError::InvalidArgument)?
         };
+        if contains_marker(&body, &|value| {
+            value.get("$vaelSecret").is_some() || value.get("$vaelEphemeralSecret").is_some()
+        }) {
+            return Err(EngineError::InvalidArgument(
+                "secret handles cannot be written to exports".into(),
+            ));
+        }
         self.backend
             .write_exports(&self.config.project, &self.config.stage, &body)?;
         Ok(())
@@ -1033,6 +1235,71 @@ fn spec_of(resource: &RegisteredResource) -> ResourceSpec {
 
 fn resource_record(body: Value) -> Result<ResourceRecord, EngineError> {
     serde_json::from_value(body).map_err(|_| EngineError::State(StateError::InvalidDocument))
+}
+
+fn orphan_error(fqn: &str) -> EngineError {
+    EngineError::InvalidResource {
+        fqn: fqn.to_owned(),
+        message: "stored resource has no declaration; restore the declaration for destroy or explicitly run `vrealm state forget <fqn>` (state only, no remote deletion)".into(),
+    }
+}
+
+fn contains_marker(value: &Value, predicate: &impl Fn(&Value) -> bool) -> bool {
+    predicate(value)
+        || match value {
+            Value::Object(map) => map.values().any(|value| contains_marker(value, predicate)),
+            Value::Array(items) => items.iter().any(|value| contains_marker(value, predicate)),
+            _ => false,
+        }
+}
+
+fn has_pending_ref(value: &Value, outputs: &BTreeMap<String, Value>) -> bool {
+    match value {
+        Value::Object(map) => {
+            if let Some(target) = map.get("$vaelRef").and_then(Value::as_str) {
+                !outputs.contains_key(target)
+            } else {
+                map.values().any(|value| has_pending_ref(value, outputs))
+            }
+        }
+        Value::Array(items) => items.iter().any(|value| has_pending_ref(value, outputs)),
+        _ => false,
+    }
+}
+
+/// Restore sealed prior inputs to arena handles, never plaintext JS values.
+fn restore_handles(
+    host: &RealmHostState,
+    value: &Value,
+    desired: &Value,
+) -> Result<Value, EngineError> {
+    if let Some(plaintext) = value.get("$seal").and_then(Value::as_str) {
+        return Ok(json!({"$vaelSecret": host.insert_secret(plaintext, false)}));
+    }
+    if value.get("$ephemeralHash").is_some() {
+        if desired.get("$vaelEphemeralSecret").is_some() {
+            host.storage_inputs(desired)
+                .map_err(EngineError::InvalidArgument)?;
+            return Ok(desired.clone());
+        }
+        return Err(EngineError::InvalidArgument(
+            "deletion requires the ephemeral secret input to be supplied again".into(),
+        ));
+    }
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), restore_handles(host, value, &desired[key])?)))
+            .collect::<Result<serde_json::Map<_, _>, EngineError>>()
+            .map(Value::Object),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| restore_handles(host, value, &desired[index]))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
+    }
 }
 
 fn resolved_inputs(
