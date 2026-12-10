@@ -12,6 +12,9 @@ roadmap order: P0 foundational/current milestone, P1 next useful integrations, P
 broader or specialized coverage. See the [provider index](../providers/README.md)
 for imports, resources, and qualification limits.
 
+All 37 in-repo providers are listed below. Roadmap-only targets are explicitly
+marked Planned; loopback contracts do not promote experimental providers to M1.
+
 ## Cloud & Virtualization
 
 | Provider     | Transport                               | Auth                                                                     | Local Emulator / Test Strategy                                            | Priority Tier | Current Status                                            |
@@ -32,39 +35,40 @@ for imports, resources, and qualification limits.
 
 ## Databases & Messaging
 
-| Provider             | Transport         | Auth             | Local Emulator / Test Strategy                                                       | Priority Tier | Current Status       |
-|----------------------|-------------------|------------------|--------------------------------------------------------------------------------------|---------------|----------------------|
-| `postgres`           | `vael:realm/sql`  | SQL              | Real Docker-backed PostgreSQL lifecycle                                              | P0            | Verified M1          |
-| `clickhouse`         | `vael:realm/http` | User/key headers | Database loopback contract; GET SELECT reads, POST DDL; Docker qualification pending | P1            | Experimental In-Repo |
-| `sql server` (MSSQL) | `vael:realm/sql`  | SQL              | Docker container; host SQL support also required                                     | P1            | Planned              |
-| `rabbitmq`           | `vael:realm/http` | Basic            | Docker container; stable read projection required                                    | P1            | Experimental In-Repo |
-| `planetscale`        | `vael:realm/http` | OAuth2           | Loopback mock; external live service                                                 | P2            | Planned              |
-| `neon`               | `vael:realm/http` | Bearer           | Loopback mock; external live service                                                 | P1            | Planned              |
-| `turso`              | `vael:realm/http` | Bearer           | Loopback mock; external live service                                                 | P2            | Planned              |
-| `supabase`           | `vael:realm/http` | Bearer           | Management project loopback contract; local stack when available                     | P1            | Experimental In-Repo |
+| Provider             | Transport         | Auth                                                     | Local Emulator / Test Strategy                                                       | Priority Tier | Current Status       |
+|----------------------|-------------------|----------------------------------------------------------|--------------------------------------------------------------------------------------|---------------|----------------------|
+| `postgres`           | `vael:realm/sql`  | SQL                                                      | Real Docker-backed PostgreSQL lifecycle                                              | P0            | Verified M1          |
+| `clickhouse`         | `vael:realm/http` | User/key headers                                         | Database loopback contract; GET SELECT reads, POST DDL; Docker qualification pending | P1            | Experimental In-Repo |
+| `mssql` (SQL Server) | `vael:realm/sql`  | SQL credentials                                          | Host SQL transport implemented; live SQL Server qualification pending                | P1            | Experimental In-Repo |
+| `rabbitmq`           | `vael:realm/http` | Basic                                                    | Docker container; stable read projection required                                    | P1            | Experimental In-Repo |
+| `planetscale`        | `vael:realm/http` | Complete Authorization value (Bearer or legacy id:token) | Database loopback contract; live service unqualified                                 | P2            | Experimental In-Repo |
+| `neon`               | `vael:realm/http` | Bearer                                                   | Project loopback contract; live service unqualified                                  | P1            | Experimental In-Repo |
+| `turso`              | `vael:realm/http` | Bearer                                                   | Database loopback contract; live service unqualified                                 | P2            | Experimental In-Repo |
+| `influxdb`           | `vael:realm/http` | Token authorization header                               | Bucket loopback contract; InfluxDB OSS v2 integration pending                        | P1            | Experimental In-Repo |
+| `supabase`           | `vael:realm/http` | Bearer                                                   | Management project loopback contract; local stack when available                     | P1            | Experimental In-Repo |
 
 ## Source Control & CI/CD
 
-| Provider               | Transport                    | Auth      | Local Emulator / Test Strategy                                                | Priority Tier | Current Status       |
-|------------------------|------------------------------|-----------|-------------------------------------------------------------------------------|---------------|----------------------|
-| `github`               | `vael:realm/http`            | Bearer    | Organization repository loopback contract; disposable live repository pending | P0            | Experimental In-Repo |
-| `gitlab`               | `vael:realm/http`            | OAuth2    | Loopback mock; optional local GitLab                                          | P1            | Planned              |
-| `azuredevops`          | `vael:realm/http`            | Basic/PAT | Repository loopback contract; disposable live organization pending            | P2            | Experimental In-Repo |
-| `runner` (local + SSH) | Proposed `vael:realm/runner` | SSH       | Local process runner and loopback SSH server                                  | P0            | Planned              |
+| Provider               | Transport           | Auth                                  | Local Emulator / Test Strategy                                                | Priority Tier | Current Status       |
+|------------------------|---------------------|---------------------------------------|-------------------------------------------------------------------------------|---------------|----------------------|
+| `github`               | `vael:realm/http`   | Bearer                                | Organization repository loopback contract; disposable live repository pending | P0            | Experimental In-Repo |
+| `gitlab`               | `vael:realm/http`   | PRIVATE-TOKEN header                  | Project loopback contract; local/live GitLab unqualified                      | P1            | Experimental In-Repo |
+| `azuredevops`          | `vael:realm/http`   | Basic/PAT                             | Repository loopback contract; disposable live organization pending            | P2            | Experimental In-Repo |
+| `runner` (local + SSH) | `vael:realm/runner` | Local process access; SSH credentials | Local process and SSH host tests; remote lifecycle qualification pending      | P0            | Experimental In-Repo |
 
 ## Identity & Access
 
-| Provider                        | Transport         | Auth       | Local Emulator / Test Strategy                        | Priority Tier | Current Status       |
-|---------------------------------|-------------------|------------|-------------------------------------------------------|---------------|----------------------|
-| `azure ad` (Microsoft Entra ID) | `vael:realm/http` | OAuth2     | Loopback mock; integration test tenant                | P1            | Planned              |
-| `authentik`                     | `vael:realm/http` | Bearer     | Group loopback contract; Docker integration pending   | P1            | Experimental In-Repo |
-| `zitadel`                       | `vael:realm/http` | Bearer/PAT | Project loopback contract; Docker integration pending | P2            | Experimental In-Repo |
+| Provider                       | Transport         | Auth          | Local Emulator / Test Strategy                        | Priority Tier | Current Status       |
+|--------------------------------|-------------------|---------------|-------------------------------------------------------|---------------|----------------------|
+| `azuread` (Microsoft Entra ID) | `vael:realm/http` | OAuth2 bearer | Group loopback contract; live tenant unqualified      | P1            | Experimental In-Repo |
+| `authentik`                    | `vael:realm/http` | Bearer        | Group loopback contract; Docker integration pending   | P1            | Experimental In-Repo |
+| `zitadel`                      | `vael:realm/http` | Bearer/PAT    | Project loopback contract; Docker integration pending | P2            | Experimental In-Repo |
 
 ## Networking & Edge/Reverse Proxy
 
 | Provider                 | Transport         | Auth                                   | Local Emulator / Test Strategy                                                       | Priority Tier | Current Status       |
 |--------------------------|-------------------|----------------------------------------|--------------------------------------------------------------------------------------|---------------|----------------------|
-| `tailscale`              | `vael:realm/http` | Bearer                                 | Loopback mock; disposable tailnet                                                    | P1            | Planned              |
+| `tailscale`              | `vael:realm/http` | Bearer                                 | DNS nameservers loopback contract; live tailnet unqualified                          | P1            | Experimental In-Repo |
 | `unifi` (Ubiquiti UniFi) | `vael:realm/http` | API-key header                         | Legacy controller network loopback contract; isolated controller pending             | P2            | Experimental In-Repo |
 | `traefik`                | `vael:realm/http` | Optional bearer to config backend      | Writable HTTP config-store loopback contract; etcd bridge/Docker integration pending | P1            | Experimental In-Repo |
 | `caddy`                  | `vael:realm/http` | Optional bearer to protected Admin API | Admin server loopback contract; Docker integration pending                           | P2            | Experimental In-Repo |
@@ -72,12 +76,12 @@ for imports, resources, and qualification limits.
 
 ## Observability & Incident Response
 
-| Provider    | Transport         | Auth                       | Local Emulator / Test Strategy                              | Priority Tier | Current Status       |
-|-------------|-------------------|----------------------------|-------------------------------------------------------------|---------------|----------------------|
-| `sentry`    | `vael:realm/http` | Bearer                     | Loopback mock; disposable project                           | P1            | Planned              |
-| `datadog`   | `vael:realm/http` | API/application keys       | Loopback mock; disposable account                           | P2            | Planned              |
-| `grafana`   | `vael:realm/http` | Bearer                     | Folder loopback contract; Docker integration pending        | P1            | Experimental In-Repo |
-| `pagerduty` | `vael:realm/http` | Token authorization header | Service loopback contract; integration test service pending | P2            | Experimental In-Repo |
+| Provider    | Transport         | Auth                                    | Local Emulator / Test Strategy                              | Priority Tier | Current Status       |
+|-------------|-------------------|-----------------------------------------|-------------------------------------------------------------|---------------|----------------------|
+| `sentry`    | `vael:realm/http` | Bearer                                  | Project loopback contract; live project unqualified         | P1            | Experimental In-Repo |
+| `datadog`   | `vael:realm/http` | DD-API-KEY / DD-APPLICATION-KEY headers | Monitor loopback contract; live account unqualified         | P2            | Experimental In-Repo |
+| `grafana`   | `vael:realm/http` | Bearer                                  | Folder loopback contract; Docker integration pending        | P1            | Experimental In-Repo |
+| `pagerduty` | `vael:realm/http` | Token authorization header              | Service loopback contract; integration test service pending | P2            | Experimental In-Repo |
 
 ## SaaS Productivity
 
@@ -88,22 +92,26 @@ for imports, resources, and qualification limits.
 
 ## Neotales Suite
 
-| Provider                                               | Transport         | Auth   | Local Emulator / Test Strategy                       | Priority Tier | Current Status |
-|--------------------------------------------------------|-------------------|--------|------------------------------------------------------|---------------|----------------|
-| `vaelspire` (OIDC/IdP, RBAC, clients, scopes)          | `vael:realm/http` | OAuth2 | Loopback mock; local suite deployment when available | P0            | Planned        |
-| `vaelguard` (vaults, policies, dynamic secrets)        | `vael:realm/http` | Bearer | Loopback mock; local suite deployment when available | P0            | Planned        |
-| `vaelflow` (pipelines, runners, schedules, secrets)    | `vael:realm/http` | OAuth2 | Loopback mock; local suite deployment when available | P1            | Planned        |
-| `vaelhoard` (registries, packages, retention policies) | `vael:realm/http` | Bearer | Loopback mock; local suite deployment when available | P1            | Planned        |
+| Provider                                | Transport         | Auth   | Local Emulator / Test Strategy                         | Priority Tier | Current Status       |
+|-----------------------------------------|-------------------|--------|--------------------------------------------------------|---------------|----------------------|
+| `vaelspire` (oidcClient, role)          | `vael:realm/http` | Bearer | OIDC client loopback contract; suite API unverified    | P0            | Experimental In-Repo |
+| `vaelguard` (vault, policy)             | `vael:realm/http` | Bearer | Vault metadata loopback contract; suite API unverified | P0            | Experimental In-Repo |
+| `vaelflow` (pipeline, runnerGroup)      | `vael:realm/http` | Bearer | Pipeline loopback contract; suite API unverified       | P1            | Experimental In-Repo |
+| `vaelhoard` (registry, retentionPolicy) | `vael:realm/http` | Bearer | Registry loopback contract; suite API unverified       | P1            | Experimental In-Repo |
 
 ## Cross-cutting test and status notes
 
 - Keep mocks loopback-bound and assert exact methods, paths, authentication,
   request bodies, remote state, and persisted state. Mock success does not qualify
   a vendor's live API.
-- The fast `wave2_providers_contract` suite runs representative resources through
+- The fast `wave2_providers_contract` and `wave3_providers_contract` suites run representative resources through
   plan, apply, strict no-op plan/apply, clean and missing-resource drift, and
   destroy. It checks wire requests and absence of fixture secrets in state/cache.
   It covers neither every resource nor every update/failure path.
+- Wave 3 verifies all 13 newly added HTTP providers, including Tailscale's
+  POST-to-clear destroy behavior. Azure AD and suite providers check existence
+  only; no configuration-drift detection or live suite API compatibility is
+  implied. Provider responses are projected to metadata, not stored wholesale.
 - Kubernetes Secret values in `data`/`stringData` are sealed automatically;
   outputs allow only identity/version/key names. Last-applied annotations are
   dropped. Other metadata must not contain secrets; historic leaked state/backups
