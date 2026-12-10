@@ -3,7 +3,7 @@ import type { HttpRequestOptions, HttpResponse } from "vael:realm/http";
 
 /** Configuration for an unsigned Floci endpoint; this is not AWS authentication. */
 export interface AwsConfig {
-  endpointUrl: string;
+  endpointUrl?: string;
   region: string;
   /** Synthetic account-routing identifier, not a secret access key. */
   accountId?: string;
@@ -15,20 +15,38 @@ export async function request(config: AwsConfig, service: string, path: string, 
   if (config.accountId !== undefined && !/^\d{12}$/.test(config.accountId)) throw new Error("Floci accountId must contain 12 digits");
   const account = config.accountId ?? "000000000000";
   const authorization = `AWS4-HMAC-SHA256 Credential=${account}/20000101/${config.region}/${service}/aws4_request, SignedHeaders=host, Signature=00`;
-  return await http.request({ ...options, url: `${config.endpointUrl.replace(/\/$/, "")}${path}`, headers: { ...options.headers, authorization } });
+  const endpoint = config.endpointUrl ?? "http://127.0.0.1:4566";
+  if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$/.test(endpoint)) throw new Error("Unsigned AWS requests require a loopback Floci endpoint; production AWS requires SigV4 support");
+  return await http.request({ ...options, url: `${endpoint.replace(/\/$/, "")}${path}`, headers: { ...options.headers, authorization } });
 }
 
 /** Issue an AWS JSON-protocol operation to an unsigned Floci endpoint. */
-export async function jsonRequest(config: AwsConfig, service: "sqs" | "secretsmanager", operation: string, body: Record<string, unknown>): Promise<HttpResponse> {
-  const target = service === "sqs" ? `AmazonSQS.${operation}` : `secretsmanager.${operation}`;
-  return await request(config, service, "/", { method: "POST", headers: { "content-type": service === "sqs" ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1", "x-amz-target": target }, json: body });
+export async function jsonRequest(config: AwsConfig, service: "sqs" | "secretsmanager" | "dynamodb" | "ssm" | "kms", operation: string, body: Record<string, unknown>): Promise<HttpResponse> {
+  const prefix = { sqs: "AmazonSQS", secretsmanager: "secretsmanager", dynamodb: "DynamoDB_20120810", ssm: "AmazonSSM", kms: "TrentService" }[service];
+  const target = `${prefix}.${operation}`;
+  return await request(config, service, "/", { method: "POST", headers: { "content-type": service === "sqs" || service === "dynamodb" ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1", "x-amz-target": target }, json: body });
+}
+
+/** AWS Query protocol. Only explicit read operations may use GET (plan-safe). */
+export async function queryRequest(config: AwsConfig, service: "sqs" | "sns" | "iam", action: string, params: Record<string, string> = {}, read = false): Promise<HttpResponse> {
+  const reads: Record<string, string[]> = { sqs: ["GetQueueUrl", "GetQueueAttributes"], sns: ["GetTopicAttributes"], iam: ["GetRole"] };
+  if (read && !reads[service].includes(action)) throw new Error("AWS Query GET requires a supported read operation");
+  const version = { sqs: "2012-11-05", sns: "2010-03-31", iam: "2010-05-08" }[service];
+  const body = Object.entries({ Action: action, Version: version, ...params }).map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
+  return await request(config, service, read ? `/?${body}` : "/", read ? { method: "GET" } : { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+}
+
+/** Extract a scalar from AWS Query XML, decoding XML text entities. */
+export function xmlValue(text: string, tag: string): string | undefined {
+  const value = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1];
+  return value?.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 
 /** Match an AWS JSON error code without treating other client errors as absence. */
 export function errorIs(response: HttpResponse, ...codes: string[]): boolean {
   const body = response.json as { __type?: unknown; code?: unknown; Code?: unknown } | null;
   const value = body?.__type ?? body?.code ?? body?.Code;
-  if (typeof value !== "string") return false;
+  if (typeof value !== "string") return codes.includes(xmlValue(response.text, "Code") ?? "");
   return codes.includes(value.split("#").pop() ?? value);
 }
 

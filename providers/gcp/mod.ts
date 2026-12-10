@@ -1,0 +1,10 @@
+import { storageBucket } from "./storage.ts";
+import { pubsubTopic, pubsubSubscription } from "./pubsub.ts";
+import { secret } from "./secretmanager.ts";
+export { storageBucket, pubsubTopic, pubsubSubscription, secret };
+export { flociConfig } from "./client.ts";
+export type { GcpConfig } from "./client.ts";
+export type { StorageBucketProps } from "./storage.ts";
+export type { PubsubTopicProps, PubsubSubscriptionProps } from "./pubsub.ts";
+export type { SecretProps } from "./secretmanager.ts";
+export const gcp = { storageBucket, pubsubTopic, pubsubSubscription, secret };
