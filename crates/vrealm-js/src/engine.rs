@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vaeljs_lite_core::{HostValue, Runtime, RuntimeOptions};
 use vrealm_core::{
-    ExecutionMode, OnDrift, PlanAction, RESOURCE_SCHEMA, ResourceGraph, ResourceRecord,
-    ResourceSpec, SecretVaultArena, TelemetrySink, compute_input_hash, diff_resource,
-    needs_remote_read,
+    DriftPolicy, ExecutionMode, OnDrift, PlanAction, RESOURCE_SCHEMA, ResourceGraph,
+    ResourceRecord, ResourceSpec, SecretVaultArena, TelemetrySink, compute_input_hash,
+    diff_resource, needs_remote_read,
 };
 use vrealm_state::{
     AgeParty, FieldCipher, LocalFsBackend, LockLease, ResourceIndex, ScopeDek, StateBackend,
@@ -133,6 +133,7 @@ struct PlanStep {
     action: PlanAction,
     input_hash: String,
     remote_drifted: bool,
+    drifted_fields: Vec<String>,
 }
 
 struct ScopeState {
@@ -325,7 +326,7 @@ impl VrealmEngine {
 
     /// Applies the plan under an exclusive scope lock.
     ///
-    /// A single [`PlanAction::DriftError`] aborts the run before any mutation.
+    /// Error-policy remote drift aborts before any mutation, even with local edits.
     ///
     /// # Errors
     ///
@@ -346,7 +347,7 @@ impl VrealmEngine {
             let priors = self.read_priors()?;
             self.open_ephemerals().await?;
             let (plan, steps) = self.plan_inner(mode, on_drift, priors).await?;
-            self.validate_apply(&plan, &steps)?;
+            self.validate_apply(&plan, &steps, on_drift)?;
             mutation_phase = Some(self.host.enter_phase(ExecutionPhase::Apply));
             self.apply_inner(&steps).await
         }
@@ -376,7 +377,7 @@ impl VrealmEngine {
                 if !self.registry.contains_key(fqn) {
                     return Err(orphan_error(fqn));
                 }
-                validate_prior_identity(prior)?;
+                validate_prior_identity(&self.host, prior)?;
             }
             mutation_phase = Some(self.host.enter_phase(ExecutionPhase::Destroy));
             self.open_ephemerals().await?;
@@ -480,7 +481,7 @@ impl VrealmEngine {
                     message: "ephemeral open cannot depend on a persistent resource; supply its connection configuration explicitly".into(),
                 });
             }
-            let ctx = read_context(&self.host, resource, &self.ephemeral_outputs, "")?;
+            let ctx = self.read_context(resource, None, &self.ephemeral_outputs)?;
             let value = self
                 .call_hook(
                     &resource.fqn,
@@ -612,12 +613,15 @@ impl VrealmEngine {
 
         for fqn in &order {
             let resource = &registry[fqn.as_str()];
+            let prior = priors.get(fqn);
             // Uncreated dependencies remain symbolic $vaelRef placeholders in
-            // the spec/hash. A read with invented inputs would be misleading.
-            if has_pending_ref(&resource.inputs, &outputs) {
+            // the spec/hash. For tracked resources, only the old identity matters.
+            let read_inputs = prior.map_or(&resource.inputs, |prior| {
+                prior.resolved_inputs.as_ref().unwrap_or(&prior.inputs)
+            });
+            if has_pending_ref(read_inputs, &outputs) {
                 continue;
             }
-            let prior = priors.get(fqn);
             let deps = graph.dependencies_of(fqn).cloned().unwrap_or_default();
             let deps_unchanged = deps.iter().all(|dependency| {
                 matches!(
@@ -665,11 +669,7 @@ impl VrealmEngine {
             let mut items = Vec::with_capacity(fqns.len());
             for fqn in &fqns {
                 let resource = &registry[fqn.as_str()];
-                let etag = priors
-                    .get(fqn)
-                    .map(|record| record.etag.as_str())
-                    .unwrap_or("");
-                let ctx = read_context(&host, resource, &outputs, etag)?;
+                let ctx = self.read_context(resource, priors.get(fqn), &outputs)?;
                 items.push(json_to_host(&ctx));
             }
             let result = self
@@ -710,11 +710,7 @@ impl VrealmEngine {
                 continue;
             };
             let resource = &registry[fqn.as_str()];
-            let etag = priors
-                .get(&fqn)
-                .map(|record| record.etag.as_str())
-                .unwrap_or("");
-            let ctx = read_context(&host, resource, &outputs, etag)?;
+            let ctx = self.read_context(resource, priors.get(&fqn), &outputs)?;
             let result = self.call_hook(&fqn, handle, json_to_host(&ctx)).await?;
             let prior_outputs = outputs.get(&fqn);
             if let Some(observation) = interpret_read(&result, prior_outputs) {
@@ -745,25 +741,26 @@ impl VrealmEngine {
             );
             // Diff observations against prior outputs independently of desired
             // edits: diff_resource intentionally gives local input edits priority.
-            let remote_drifted = match prior.as_ref() {
-                None => mode == ExecutionMode::Observe,
-                Some(_) => match observations.get(fqn) {
-                    Some(Observation::Absent) => true,
-                    Some(Observation::Present(_)) => {
-                        let mut observed_spec = spec.clone();
-                        observed_spec.inputs = comparison_priors[fqn].inputs.clone();
-                        !matches!(
-                            diff_resource(
-                                Some(&observed_spec),
-                                comparison_priors.get(fqn),
-                                observation,
-                                OnDrift::Observe,
-                            ),
-                            PlanAction::Noop
-                        )
-                    }
-                    None => false,
-                },
+            let drifted_fields = if prior.is_some() && observation.is_some() {
+                let mut observed_spec = spec.clone();
+                observed_spec.inputs = comparison_priors[fqn].inputs.clone();
+                match diff_resource(
+                    Some(&observed_spec),
+                    comparison_priors.get(fqn),
+                    observation,
+                    OnDrift::Observe,
+                ) {
+                    PlanAction::DriftObserved { drifted_fields } => drifted_fields,
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let remote_drifted = if prior.is_none() {
+                mode == ExecutionMode::Observe
+            } else {
+                matches!(observations.get(fqn), Some(Observation::Absent))
+                    || !drifted_fields.is_empty()
             };
             let input_hash = current_hashes.get(fqn).cloned().unwrap_or_default();
             steps.push(PlanStep {
@@ -774,6 +771,7 @@ impl VrealmEngine {
                 action,
                 input_hash,
                 remote_drifted,
+                drifted_fields,
             });
         }
 
@@ -795,6 +793,7 @@ impl VrealmEngine {
                 prior: Some(prior),
                 input_hash: String::new(),
                 remote_drifted: false,
+                drifted_fields: Vec::new(),
             });
         }
 
@@ -821,6 +820,7 @@ impl VrealmEngine {
         &mut self,
         plan: &ExecutionPlan,
         steps: &[PlanStep],
+        on_drift: OnDrift,
     ) -> Result<(), EngineError> {
         if let Some(step) = steps
             .iter()
@@ -828,14 +828,15 @@ impl VrealmEngine {
         {
             return Err(orphan_error(&step.fqn));
         }
-        if plan.has_drift_error() {
-            return Err(EngineError::DriftBlocked(drift_block(steps)));
+        let blocked = drift_block(steps, on_drift);
+        if !blocked.entries.is_empty() {
+            return Err(EngineError::DriftBlocked(blocked));
         }
         if !plan.is_noop() {
             // Legacy symbolic inputs cannot establish a historical identity.
             // Refuse before a parent mutation makes recovery even less certain.
             for prior in steps.iter().filter_map(|step| step.prior.as_ref()) {
-                validate_prior_identity(prior)?;
+                validate_prior_identity(&self.host, prior)?;
             }
         }
         let outputs = self.prior_outputs(steps);
@@ -887,7 +888,10 @@ impl VrealmEngine {
                     return Err(orphan_error(&step.fqn));
                 }
                 PlanAction::DriftError { .. } => {
-                    return Err(EngineError::DriftBlocked(drift_block(steps)));
+                    return Err(EngineError::DriftBlocked(drift_block(
+                        steps,
+                        OnDrift::Error,
+                    )));
                 }
                 PlanAction::Create => "create",
                 PlanAction::Update { .. } => "update",
@@ -907,7 +911,12 @@ impl VrealmEngine {
                 .as_ref()
                 .map(|prior| prior.etag.as_str())
                 .unwrap_or_default();
-            let inputs = resolved_inputs(&self.host, &resource, &outputs)?;
+            let inputs = durable_inputs(
+                &self.host,
+                &resource.inputs,
+                &outputs,
+                &self.ephemeral_outputs,
+            )?;
             let mutated = if matches!(step.action, PlanAction::Replace { .. })
                 || (matches!(step.action, PlanAction::DriftAutofix { .. })
                     && resource.update.is_none())
@@ -1059,8 +1068,18 @@ impl VrealmEngine {
         prior: &ResourceRecord,
         outputs: &BTreeMap<String, Value>,
     ) -> Result<Value, EngineError> {
-        validate_prior_identity(prior)?;
         self.ensure_scope()?;
+        self.last_applied_inputs(resource, prior, outputs)
+    }
+
+    /// Recover durable identity, but bind transient references and handles to this run.
+    fn last_applied_inputs(
+        &self,
+        resource: &RegisteredResource,
+        prior: &ResourceRecord,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Result<Value, EngineError> {
+        validate_prior_identity(&self.host, prior)?;
         let scope = self.scope.as_ref().expect("scope loaded");
         let cipher = FieldCipher::new(
             &self.config.project,
@@ -1070,14 +1089,33 @@ impl VrealmEngine {
             &scope.dek,
         );
         let opened = cipher.open_json(prior.resolved_inputs.as_ref().unwrap_or(&prior.inputs))?;
-        // Desired inputs are only needed to re-supply ephemeral secrets, never
-        // to reconstruct old output references from a possibly replaced parent.
-        let desired = if contains_marker(&opened, &|value| value.get("$ephemeralHash").is_some()) {
-            resolved_inputs(&self.host, resource, outputs)?
-        } else {
-            resource.inputs.clone()
+        // Restore handles before resolving symbolic ephemeral references: their
+        // outputs already contain current arena handles, not stored secret markers.
+        let restored = restore_handles(&self.host, &opened, &resource.inputs, outputs)?;
+        self.host
+            .resolve_refs(&restored, outputs)
+            .map_err(EngineError::InvalidArgument)
+    }
+
+    fn read_context(
+        &self,
+        resource: &RegisteredResource,
+        prior: Option<&ResourceRecord>,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Result<Value, EngineError> {
+        let inputs = match prior {
+            Some(prior) => self.last_applied_inputs(resource, prior, outputs)?,
+            None => resolved_inputs(&self.host, resource, outputs)?,
         };
-        restore_handles(&self.host, &opened, &desired)
+        let state = outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null);
+        Ok(json!({
+            "fqn": resource.fqn,
+            "type": resource.resource_type,
+            "inputs": inputs,
+            "state": state,
+            "outputs": state,
+            "etag": prior.map_or("", |prior| prior.etag.as_str()),
+        }))
     }
 
     fn remove_record(&self, fqn: &str) -> Result<(), EngineError> {
@@ -1363,8 +1401,18 @@ fn orphan_error(fqn: &str) -> EngineError {
     }
 }
 
-fn validate_prior_identity(prior: &ResourceRecord) -> Result<(), EngineError> {
-    let symbolic = |value: &Value| value.get("$vaelRef").is_some();
+fn validate_prior_identity(
+    host: &RealmHostState,
+    prior: &ResourceRecord,
+) -> Result<(), EngineError> {
+    let ephemerals = host.ephemerals.lock().expect("ephemerals poisoned");
+    let symbolic = |value: &Value| {
+        value.get("$vaelRef").is_some_and(|target| {
+            target
+                .as_str()
+                .is_none_or(|fqn| !ephemerals.contains_key(fqn))
+        })
+    };
     if prior.resolved_inputs.as_ref().map_or_else(
         || contains_marker(&prior.inputs, &symbolic),
         |inputs| contains_marker(inputs, &symbolic),
@@ -1405,30 +1453,39 @@ fn restore_handles(
     host: &RealmHostState,
     value: &Value,
     desired: &Value,
+    outputs: &BTreeMap<String, Value>,
 ) -> Result<Value, EngineError> {
     if let Some(plaintext) = value.get("$seal").and_then(Value::as_str) {
         return Ok(json!({"$vaelSecret": host.insert_secret(plaintext, false)}));
     }
     if value.get("$ephemeralHash").is_some() {
+        let desired = host
+            .resolve_refs(desired, outputs)
+            .map_err(EngineError::InvalidArgument)?;
         if desired.get("$vaelEphemeralSecret").is_some() {
-            host.storage_inputs(desired)
+            host.storage_inputs(&desired)
                 .map_err(EngineError::InvalidArgument)?;
-            return Ok(desired.clone());
+            return Ok(desired);
         }
         return Err(EngineError::InvalidArgument(
-            "deletion requires the ephemeral secret input to be supplied again".into(),
+            "tracked operation requires the ephemeral secret input to be supplied again".into(),
         ));
     }
     match value {
         Value::Object(map) => map
             .iter()
-            .map(|(key, value)| Ok((key.clone(), restore_handles(host, value, &desired[key])?)))
+            .map(|(key, value)| {
+                Ok((
+                    key.clone(),
+                    restore_handles(host, value, &desired[key], outputs)?,
+                ))
+            })
             .collect::<Result<serde_json::Map<_, _>, EngineError>>()
             .map(Value::Object),
         Value::Array(items) => items
             .iter()
             .enumerate()
-            .map(|(index, value)| restore_handles(host, value, &desired[index]))
+            .map(|(index, value)| restore_handles(host, value, &desired[index], outputs))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         other => Ok(other.clone()),
@@ -1450,33 +1507,56 @@ fn resolved_inputs(
         })
 }
 
-fn read_context(
+/// Snapshot persistent parent identities without copying operation-scoped outputs.
+fn durable_inputs(
     host: &RealmHostState,
-    resource: &RegisteredResource,
+    value: &Value,
     outputs: &BTreeMap<String, Value>,
-    etag: &str,
+    ephemerals: &BTreeMap<String, Value>,
 ) -> Result<Value, EngineError> {
-    let inputs = resolved_inputs(host, resource, outputs)?;
-    let state = outputs.get(&resource.fqn).cloned().unwrap_or(Value::Null);
-    Ok(json!({
-        "fqn": resource.fqn,
-        "type": resource.resource_type,
-        "inputs": inputs,
-        "state": state,
-        "outputs": state,
-        "etag": etag,
-    }))
+    if let Some(target) = value.get("$vaelRef").and_then(Value::as_str) {
+        return if ephemerals.contains_key(target) {
+            Ok(value.clone())
+        } else {
+            host.resolve_refs(value, outputs)
+                .map_err(EngineError::InvalidArgument)
+        };
+    }
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| {
+                Ok((
+                    key.clone(),
+                    durable_inputs(host, value, outputs, ephemerals)?,
+                ))
+            })
+            .collect::<Result<serde_json::Map<_, _>, EngineError>>()
+            .map(Value::Object),
+        Value::Array(items) => items
+            .iter()
+            .map(|value| durable_inputs(host, value, outputs, ephemerals))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
+    }
 }
 
-fn drift_block(steps: &[PlanStep]) -> DriftBlock {
+fn drift_block(steps: &[PlanStep], on_drift: OnDrift) -> DriftBlock {
     let entries: Vec<DriftEntry> = steps
         .iter()
-        .filter_map(|step| match &step.action {
-            PlanAction::DriftError { drifted_fields } => Some(DriftEntry {
-                fqn: step.fqn.clone(),
-                fields: drifted_fields.clone(),
-            }),
-            _ => None,
+        .filter(|step| {
+            matches!(step.action, PlanAction::DriftError { .. })
+                || (step.remote_drifted
+                    && (on_drift == OnDrift::Error
+                        || step
+                            .spec
+                            .as_ref()
+                            .is_some_and(|spec| spec.drift_policy == DriftPolicy::Error)))
+        })
+        .map(|step| DriftEntry {
+            fqn: step.fqn.clone(),
+            fields: step.drifted_fields.clone(),
         })
         .collect();
     DriftBlock { entries }

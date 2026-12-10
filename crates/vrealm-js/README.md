@@ -43,9 +43,11 @@ a positive integer when supplied.
    `vrealm_core::diff_resource`, and mutate only what the plan permits. State is
 sealed with `FieldCipher`; unchanged ciphertext is preserved.
 The symbolic inputs remain the planning graph. Separately sealed
-`resolvedInputs` capture each resource's last-applied deletion identity, so
-parent replacement and fresh-process retries cannot redirect child deletion.
-Legacy referenced records without that identity fail closed before mutation;
+`resolvedInputs` capture each resource's last-applied read/deletion identity, so
+local renames, parent replacement and fresh-process retries cannot redirect reads
+or child deletion. Persistent parent references resolve to their applied values;
+ephemeral references remain symbolic and bind to the current operation's outputs.
+Legacy persistent references without that identity fail closed before mutation;
 literal-only legacy inputs remain usable.
 
 Ephemeral registrations are a separate, operation-scoped registry: open before
@@ -58,8 +60,9 @@ Docker connections negotiate `min(client, daemon)` via unversioned `/version`
 before any versioned operation. Scope exports resolve output references;
 `fromState("project@stage")` selects exactly that scope and returns null if absent.
 
-`apply` is fail-closed: a single `PlanAction::DriftError` aborts the run with
-`EngineError::DriftBlocked` before any mutation is sent.
+`apply` is fail-closed: observed remote drift under `OnDrift::Error` or a resource's
+error policy aborts with `EngineError::DriftBlocked` before any mutation is sent,
+including when a simultaneous local edit plans an update or replacement.
 Ephemeral opens, preliminary reads, validation, and refused-run cleanup all keep
 read-only authority; mutation authority begins only after preflight passes.
 Stored/declared provider type mismatches refuse plan/apply/destroy before hooks.

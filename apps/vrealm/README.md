@@ -43,13 +43,18 @@ Replacements delete using the prior inputs/identity, then create using desired
 inputs. If creation fails, the deleted record is removed and the error identifies
 that partial outcome; retry apply to create the missing resource.
 Last-applied resolved inputs are persisted separately from the symbolic graph,
-with the same secret sealing rules. Older records without a resolved identity
-remain readable, but referenced legacy inputs block mutation/destruction rather
-than guessing their old identity from a potentially replaced parent.
+with the same secret sealing rules. Ephemeral output references stay symbolic,
+never snapshot their values, and resolve against each operation's fresh session.
+Older records without a resolved identity remain readable, but persistent
+references block remote hooks rather than guessing their old identity from a
+potentially replaced parent.
 
 Drift reports observed remote differences or untracked resources, not pending
 local input edits. A local-only edit can appear as an action in drift JSON while
 `drifted` remains false and `--exit-code` returns 0.
+Reads look up the last-applied identity, not a proposed local rename.
+`--on-drift error` and `driftPolicy: "error"` refuse apply on observed drift even
+when simultaneous local edits plan an update or replacement.
 
 ## Exit codes
 
