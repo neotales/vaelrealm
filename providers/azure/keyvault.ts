@@ -22,7 +22,8 @@ export function keyVaultSecret(fqn: string, props: KeyVaultSecretProps) {
   if (!props.value || typeof props.value.$vaelSecret !== "string")
     throw new Error("Key Vault value requires a SecretRef");
   return realm.resource<KeyVaultSecretProps, State>(fqn, {
-    type: "azure.keyVaultSecret", inputs: props, replaceOnChange: ["endpointUrl", "accountName", "name"],
+    type: "azure.keyVaultSecret", inputs: props, dependsOn: props.dependsOn,
+    replaceOnChange: ["endpointUrl", "accountName", "name"],
     create: ({ inputs }) => put(inputs),
     async read({ inputs }) {
       const r = await request(inputs, "keyvault", `/secrets/${encodeURIComponent(inputs.name)}/?api-version=7.4`);
