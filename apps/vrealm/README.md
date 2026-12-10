@@ -25,9 +25,14 @@ vrealm force-unlock [--project <p>] [--stage <s>]
 Init creates a UUIDv7 `stateId` once and prints it together with the selected
 provider. Re-init authenticates the existing key, preserves the ID/DEK, and
 never replaces a lost key with a new one. `state info` prints scope metadata.
+Existing metadata or exports count as initialization even without resources;
+restore the original keyring rather than rerunning init to replace it.
 Exports store reserved `$stateId` metadata on disk, but `state exports` and
 `realm.fromState("project@stage")` / `realm.fromState("id:<stateId>")` return
 only user exports.
+`realm.export` rejects the reserved `$stateId` name during module registration.
+Rename any legacy user export with that name before init/key-add migration;
+rejection leaves the scope files unchanged.
 
 `scope.keys.json` can contain multiple envelopes for the **same** scope DEK.
 `vrealm key list` shows their kinds/IDs without unlocking. `vrealm key add password`
@@ -39,7 +44,8 @@ age identity. Do not put passwords, symmetric keys, or tokens on command lines.
 
 `VREALM_KEY_PROVIDER` selects explicitly. Otherwise matching entries are tried
 in deterministic order: password, gcm, aws-kms, azure-kv, gcp-kms, age.
-New scopes default to age if no provider variables are present.
+New scopes default to age if no provider variables are present. Partially
+configured providers cause an explicit error instead of an age fallback.
 See [state provider configuration](../../crates/vrealm-state/README.md#dek-providers)
 for every variable, KDF parameters, cloud authentication/emulator behavior, and
 timeout limits. Sealed `state` inspection commands do not need an unlock key.

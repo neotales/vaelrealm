@@ -56,6 +56,15 @@ pub(crate) fn module(state: Arc<RealmHostState>) -> HostModule {
                 .transpose()
                 .map_err(bad_argument)?
                 .unwrap_or(Value::Null);
+            if value
+                .as_object()
+                .is_some_and(|map| map.contains_key("$stateId"))
+            {
+                return Err(HostError::with_code(
+                    "EXPORT_INVALID",
+                    "export name \"$stateId\" is reserved for scope identity",
+                ));
+            }
             *export_state.exports.lock().expect("exports poisoned") = value;
             Ok(HostValue::Undefined)
         })

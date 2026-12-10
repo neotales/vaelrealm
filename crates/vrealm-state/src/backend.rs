@@ -215,6 +215,8 @@ impl LocalFsBackend {
 
     /// Atomically replaces the keyring. The first age entry is mirrored into
     /// `scope.key.age` for old readers; the JSON file is authoritative.
+    /// Removing the final age entry while its legacy mirror exists is rejected;
+    /// this API does not silently leave a retired credential usable by old readers.
     /// Caller must hold the scope lock for read/modify/write operations.
     pub fn write_scope_keyring(
         &self,
@@ -234,6 +236,10 @@ impl LocalFsBackend {
                 .decode(&age.wrapped)
                 .map_err(|_| StateError::InvalidDocument)?;
             self.write_scope_key(project, stage, &bytes)?;
+        } else if self.read_scope_key(project, stage)?.is_some() {
+            return Err(StateError::KeyProvider(
+                "cannot remove the final age entry while scope.key.age is mirrored; explicit mirror retirement is required",
+            ));
         }
         atomic_write(
             &self.scope_file(project, stage, "scope.keys.json")?,
@@ -533,7 +539,10 @@ impl StateBackend for LocalFsBackend {
 
 fn validate_state_id(id: &str) -> Result<(), StateError> {
     let parsed = uuid::Uuid::parse_str(id).map_err(|_| StateError::InvalidDocument)?;
-    if parsed.get_version_num() != 7 || parsed.to_string() != id {
+    if parsed.get_version_num() != 7
+        || parsed.get_variant() != uuid::Variant::RFC4122
+        || parsed.to_string() != id
+    {
         return Err(StateError::InvalidDocument);
     }
     Ok(())

@@ -19,7 +19,8 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    KeyProvider, KeyProviderKind, ScopeKeyContext, WrappedDekEntry, auth_error, dek_from_plain,
+    KeyProvider, KeyProviderKind, ProviderEnvironment, ScopeKeyContext, WrappedDekEntry,
+    auth_error, dek_from_plain,
 };
 use crate::{ScopeDek, StateError};
 
@@ -75,16 +76,54 @@ fn loopback(url: &Url) -> bool {
 }
 
 fn client(url: &Url) -> Result<Client, StateError> {
+    client_builder(url)
+        .build()
+        .map_err(|_| StateError::KeyProvider("could not build KMS transport"))
+}
+
+fn client_builder(url: &Url) -> reqwest::ClientBuilder {
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30));
     if loopback(url) {
         builder = builder.no_proxy();
     }
     builder
-        .build()
-        .map_err(|_| StateError::KeyProvider("could not build KMS transport"))
+}
+
+pub(super) fn aws_creation_complete(env: &ProviderEnvironment) -> Result<bool, StateError> {
+    if env.optional("VREALM_AWS_KMS_KEY_ID").is_none() {
+        return Ok(false);
+    }
+    Ok(
+        match (
+            env.optional("AWS_ACCESS_KEY_ID"),
+            env.optional("AWS_SECRET_ACCESS_KEY"),
+        ) {
+            (Some(_), Some(_)) => true,
+            (None, None) if env.optional("AWS_SESSION_TOKEN").is_none() => env
+                .optional("AWS_ENDPOINT_URL")
+                .map(endpoint)
+                .transpose()?
+                .is_some_and(|url| loopback(&url)),
+            _ => false,
+        },
+    )
+}
+
+fn concrete_aws_key_arn(key: &str) -> bool {
+    let parts: Vec<_> = key.splitn(6, ':').collect();
+    parts.len() == 6
+        && parts[0] == "arn"
+        && !parts[1].is_empty()
+        && parts[2] == "kms"
+        && !parts[3].is_empty()
+        && !parts[4].is_empty()
+        && parts[5]
+            .strip_prefix("key/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 async fn send(builder: RequestBuilder, body: &SecretJson) -> Result<SecretJson, StateError> {
@@ -156,7 +195,13 @@ pub(super) async fn wrap(
                 "EncryptionAlgorithm": "SYMMETRIC_DEFAULT", "EncryptionContext": scope.encryption_context(),
             }));
             let (reply, mode) = aws_request(provider, "Encrypt", &body).await?;
-            metadata.insert("key_id".into(), key_id.into());
+            let concrete = field(&reply, "KeyId")?;
+            if !concrete_aws_key_arn(concrete) {
+                return Err(StateError::KeyProvider(
+                    "AWS Encrypt must return a concrete key ARN, not a mutable alias",
+                ));
+            }
+            metadata.insert("key_id".into(), concrete.into());
             metadata.insert(
                 "region".into(),
                 provider
@@ -225,12 +270,12 @@ pub(super) async fn unwrap(
 ) -> Result<ScopeDek, StateError> {
     let plain = match provider.kind {
         KeyProviderKind::AwsKms => {
-            let key = provider.get("VREALM_AWS_KMS_KEY_ID")?;
-            if saved(entry, "key_id")? != key
-                || saved(entry, "region")? != provider.optional("AWS_REGION").unwrap_or("us-east-1")
-            {
+            // The configured ID may be a repointed alias. The wrapping ARN in
+            // the envelope is authoritative; IAM still controls access to it.
+            let key = saved(entry, "key_id")?;
+            if saved(entry, "region")? != provider.optional("AWS_REGION").unwrap_or("us-east-1") {
                 return Err(StateError::KeyProvider(
-                    "AWS key ID or region differs from the wrapped entry",
+                    "AWS region differs from the wrapped entry",
                 ));
             }
             let body = SecretJson(json!({
@@ -527,6 +572,53 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Private transport configuration: reaching a protocol NACK via the public
+    // API would require a TLS/ALPN fixture merely to select HTTP/2.
+    #[tokio::test]
+    async fn kms_transport_never_retries_protocol_nacks() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let server = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let seen = seen.clone();
+                connections.spawn(async move {
+                    let mut connection = h2::server::handshake(socket).await.unwrap();
+                    while let Some(Ok((_request, mut response))) = connection.accept().await {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        response.send_reset(h2::Reason::REFUSED_STREAM);
+                    }
+                });
+            }
+        });
+        let transport = client_builder(&url)
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            transport.post(url).body("synthetic payload").send(),
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        assert!(result.expect("protocol fixture deadline").is_err());
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "must not replay a KMS request after REFUSED_STREAM"
+        );
+    }
 
     #[test]
     fn sigv4_matches_independent_hmac_sha256_fixture() {

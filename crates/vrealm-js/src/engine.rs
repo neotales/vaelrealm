@@ -244,6 +244,7 @@ pub struct VrealmEngine {
     opened_ephemerals: Vec<RegisteredResource>,
     loaded: Option<LoadedTopology>,
     scope: Option<ScopeState>,
+    scope_key_injected: bool,
 }
 
 impl VrealmEngine {
@@ -299,6 +300,7 @@ impl VrealmEngine {
             ephemeral_outputs: BTreeMap::new(),
             opened_ephemerals: Vec::new(),
             loaded: None,
+            scope_key_injected: scope.is_some(),
             scope,
         })
     }
@@ -393,10 +395,14 @@ impl VrealmEngine {
         // successful preflight grants mutation authority, including to close hooks.
         let mut mutation_phase = None;
         let outcome = async {
+            self.refresh_scope()?;
             let priors = self.read_priors()?;
             self.open_ephemerals().await?;
             let (plan, steps) = self.plan_inner(mode, on_drift, priors).await?;
             self.validate_apply(&plan, &steps, on_drift)?;
+            // Even an empty run writes exports. Never leave an initialized
+            // exports document without the DEK needed by its next operation.
+            self.persist_scope()?;
             mutation_phase = Some(self.host.enter_phase(ExecutionPhase::Apply));
             self.apply_inner(&steps).await
         }
@@ -421,6 +427,7 @@ impl VrealmEngine {
         let lease = self.acquire_lock("destroy")?;
         let mut mutation_phase = None;
         let outcome = async {
+            self.refresh_scope()?;
             let priors = self.read_priors()?;
             for (fqn, prior) in &priors {
                 if !self.registry.contains_key(fqn) {
@@ -428,6 +435,7 @@ impl VrealmEngine {
                 }
                 validate_prior_identity(&self.host, prior)?;
             }
+            self.persist_scope()?;
             mutation_phase = Some(self.host.enter_phase(ExecutionPhase::Destroy));
             self.open_ephemerals().await?;
             self.destroy_inner(priors).await
@@ -457,9 +465,11 @@ impl VrealmEngine {
         self.opened_ephemerals.clear();
         self.loaded = None;
         self.runtime = None;
-        // Scope credentials belong to the engine, not to a module evaluation.
-        // In particular an injected DEK must survive load/reload without an age
-        // fallback. Construct a new engine after externally rotating its key.
+        // Only caller-injected credentials belong to the engine lifetime.
+        // In particular a speculative, unpersisted age DEK is not scope state.
+        if !self.scope_key_injected {
+            self.scope = None;
+        }
     }
 
     fn require_loaded(&self) -> Result<(), EngineError> {
@@ -1360,6 +1370,15 @@ impl VrealmEngine {
         Ok(())
     }
 
+    // Called under the mutation lock, before even read/ephemeral hooks. Another
+    // writer may have initialized the scope since a memory-only plan.
+    fn refresh_scope(&mut self) -> Result<(), EngineError> {
+        if !self.scope_key_injected {
+            self.scope = None;
+        }
+        self.ensure_scope()
+    }
+
     fn ensure_scope(&mut self) -> Result<(), EngineError> {
         if self.scope.is_some() {
             return Ok(());
@@ -1407,6 +1426,23 @@ impl VrealmEngine {
                 });
             }
             None => {
+                if self
+                    .backend
+                    .read_scope_meta(&self.config.project, &self.config.stage)?
+                    .is_some()
+                    || self
+                        .backend
+                        .read_exports(&self.config.project, &self.config.stage)?
+                        .is_some()
+                    || !self
+                        .backend
+                        .list_resources(&self.config.project, &self.config.stage)?
+                        .is_empty()
+                {
+                    return Err(EngineError::InvalidArgument(
+                        "scope key is missing on an initialized scope; restore the original keyring".into(),
+                    ));
+                }
                 let dek = ScopeDek::generate()?;
                 let kid = format!("dek-{}", now_unix());
                 self.scope = Some(ScopeState {

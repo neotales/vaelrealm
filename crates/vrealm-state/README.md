@@ -42,6 +42,10 @@ entry kinds and unlocking variable names, never credential values or server
 error bodies. A direct secret takes precedence over its `_FILE` alternative;
 file values have trailing CR/LF removed. Relative provider files are resolved
 against the state root.
+For creation, any partially supplied provider configuration is an error, not
+permission to fall back to age (including empty values or an incomplete cloud
+key/token/credential pair). Re-init resolves the existing keyring directly and
+does not bootstrap or require an unrelated age identity.
 
 Password envelopes use Argon2id v19 (19,456 KiB, 2 passes, parallelism 1, random
 16-byte salt), then XChaCha20-Poly1305 with a fresh 24-byte nonce. Parameters are
@@ -62,12 +66,18 @@ metadata records `authentication: "unsigned-loopback-emulator"` rather than
 `"sigv4"`. Partial credentials fail closed. There is no SDK credential-chain,
 managed-identity, or automatic token refresh: supply current credentials/tokens.
 AWS encryption context is public and can appear in CloudTrail.
+AWS envelopes persist the concrete key ARN returned by Encrypt. Decrypt uses
+that persisted ARN, not the currently configured alias, so alias reassignment
+does not strand the original DEK while the original key remains accessible.
 
 An absent JSON keyring falls back to `scope.key.age`, with the original raw
 32-byte age payload fully supported. An invalid JSON keyring never downgrades
 to that legacy file. Writes mirror the first age entry to `scope.key.age` for
 old readers; JSON remains authoritative. Keep both tracked together. Callers
 must hold the scope lock for keyring read/modify/write operations.
+Replacing a keyring cannot remove its last age entry while the legacy mirror
+exists; explicit mirror retirement is required rather than silently retaining
+an obsolete credential for old readers.
 
 ## Immutable scope identity
 
@@ -76,6 +86,10 @@ refuse to replace or remove it. `exports.json` mirrors it as reserved `$stateId`
 `read_exports` removes that metadata so user exports remain unchanged.
 `find_scope_by_id` scans scope metadata, ignores symlink directories, and
 rejects duplicate IDs instead of choosing an arbitrary match.
+IDs must use both UUID version 7 and the RFC 4122 variant. Legacy exports using
+the reserved `$stateId` name must be renamed before migration; init and key-add
+validate this before any metadata/keyring write. Module registration also
+rejects that name before plan/apply can run resource hooks.
 `realm.fromState("id:<stateId>")` resolves those clean exports just as
 `realm.fromState("project@stage")` does.
 

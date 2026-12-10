@@ -64,8 +64,11 @@ closed, absent IDs return null, and reserved export metadata is not exposed.
 The CLI resolves DEK providers before constructing the engine with
 `UnlockedEngineConfig` / `VrealmEngine::with_scope_key`; no age identity is
 needed for password, GCM, or KMS scopes. The existing `EngineConfig` age API
-remains available to embedders. A DEK belongs to the engine lifetime and
-survives module reloads; construct a new engine after external key rotation.
+remains available to embedders. Explicitly injected DEKs survive module reloads;
+construct a new engine after external key rotation. Age keys resolved or
+speculated by the engine are cleared on reload and re-resolved under the
+apply/destroy lock before hooks run. An initialized scope without its original
+keyring fails closed, even when it has no resources.
 
 `apply` is fail-closed: observed remote drift under `OnDrift::Error` or a resource's
 error policy aborts with `EngineError::DriftBlocked` before any mutation is sent,

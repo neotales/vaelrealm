@@ -660,3 +660,184 @@ fn password_and_gcm_init_without_age_and_legacy_age_read_compatibility() {
             .exists()
     );
 }
+
+#[test]
+fn init_refuses_lost_keyring_with_metadata_or_exports_even_without_resources() {
+    for evidence in ["scope.meta.json", "exports.json", "both"] {
+        let root = tempfile::tempdir().unwrap();
+        let password = [("VREALM_KEY_PASSWORD", "original synthetic passphrase")];
+        assert_success(&isolated(root.path(), &["init"], &password));
+        let scope = root.path().join("state/default/default");
+        fs::remove_file(scope.join("scope.keys.json")).unwrap();
+        if evidence != "both" {
+            let remove = if evidence == "exports.json" {
+                "scope.meta.json"
+            } else {
+                "exports.json"
+            };
+            fs::remove_file(scope.join(remove)).unwrap();
+        }
+        let before: Vec<_> = ["scope.meta.json", "exports.json"]
+            .map(|name| fs::read(scope.join(name)).ok())
+            .into();
+        let output = isolated(
+            root.path(),
+            &["init"],
+            &[("VREALM_KEY_PASSWORD", "different synthetic passphrase")],
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+        assert!(
+            stderr(&output).contains("restore the original keyring"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!scope.join("scope.keys.json").exists());
+        assert!(!root.path().join(".vrealm/identity.age").exists());
+        assert_eq!(
+            ["scope.meta.json", "exports.json"]
+                .map(|name| fs::read(scope.join(name)).ok())
+                .to_vec(),
+            before
+        );
+    }
+}
+
+#[test]
+fn password_reinit_ignores_unrelated_missing_age_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let password = [("VREALM_KEY_PASSWORD", "synthetic passphrase")];
+    assert_success(&isolated(root.path(), &["init"], &password));
+    let meta = fs::read(root.path().join("state/default/default/scope.meta.json")).unwrap();
+    for args in [vec!["init"], vec!["--identity", "unrelated.age", "init"]] {
+        assert_success(&isolated(
+            root.path(),
+            &args,
+            &[password[0], ("VREALM_AGE_IDENTITY", "also-unrelated.age")],
+        ));
+    }
+    assert_eq!(
+        fs::read(root.path().join("state/default/default/scope.meta.json")).unwrap(),
+        meta
+    );
+    assert!(!root.path().join("unrelated.age").exists());
+    assert!(!root.path().join("also-unrelated.age").exists());
+}
+
+#[test]
+fn legacy_reserved_export_rejects_init_and_key_migration_without_writes() {
+    for command in [vec!["init"], vec!["key", "add", "password"]] {
+        let root = tempfile::tempdir().unwrap();
+        assert_success(&isolated(root.path(), &["init"], &[]));
+        let scope = root.path().join("state/default/default");
+        fs::remove_file(scope.join("scope.keys.json")).unwrap();
+        fs::write(scope.join("scope.meta.json"), r#"{"kid":"legacy"}"#).unwrap();
+        fs::write(
+            scope.join("exports.json"),
+            r#"{"$stateId":"legacy-user-export"}"#,
+        )
+        .unwrap();
+        let names = ["scope.meta.json", "exports.json", "scope.key.age"];
+        let before = names.map(|name| fs::read(scope.join(name)).unwrap());
+        let output = isolated(
+            root.path(),
+            &command,
+            &[("VREALM_KEY_PASSWORD", "synthetic passphrase")],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains("$stateId"), "{}", stderr(&output));
+        assert_eq!(
+            names.map(|name| fs::read(scope.join(name)).unwrap()),
+            before
+        );
+        assert!(!scope.join("scope.keys.json").exists());
+        assert_success(&isolated(root.path(), &["state", "exports"], &[]));
+    }
+}
+
+#[test]
+fn reserved_export_refuses_plan_and_apply_before_resource_creation() {
+    for command in ["plan", "apply"] {
+        let root = tempfile::tempdir().unwrap();
+        assert_success(&isolated(root.path(), &["init"], &[]));
+        fs::write(
+            root.path().join("vrealm.ts"),
+            ENTRY.replace(
+                "realm.export({ thing: { name: \"thing\" } });",
+                "realm.export({ '$stateId': 'user-value' });",
+            ),
+        )
+        .unwrap();
+        let output = isolated(root.path(), &[command], &[]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains("$stateId"), "{}", stderr(&output));
+        assert!(!root.path().join("state/default/default/resources").exists());
+    }
+}
+
+#[tokio::test]
+async fn speculative_age_key_is_resolved_before_hooks_after_external_password_init() {
+    use std::sync::Arc;
+    use vrealm_core::{InMemoryTelemetrySink, TelemetryEvent};
+    use vrealm_js::{EngineConfig, ExecutionMode, OnDrift, VrealmEngine};
+    use vrealm_state::AgeParty;
+
+    for reload in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let sink = Arc::new(InMemoryTelemetrySink::new(32));
+        let mut engine = VrealmEngine::new(EngineConfig {
+            project: "default".into(),
+            stage: "default".into(),
+            state_root: root.path().into(),
+            age_party: AgeParty::generate().unwrap(),
+            telemetry_sink: sink.clone(),
+        })
+        .unwrap();
+        let entry = root.path().join("entry.ts");
+        fs::write(&entry, r#"import { realm } from 'vael:realm';
+            realm.ephemeral("session", { open() { realm.telemetry.log("info", "opened"); return {}; } });
+            realm.resource("thing", { type: "test", inputs: {},
+                create() { realm.telemetry.log("info", "created"); return { outputs: {} }; } });
+        "#).unwrap();
+        engine.load(&entry).await.unwrap();
+        engine
+            .plan(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap();
+        let logs_before = sink
+            .snapshot()
+            .iter()
+            .filter(|e| matches!(e, TelemetryEvent::Log { .. }))
+            .count();
+        assert_success(&isolated(
+            root.path(),
+            &["init"],
+            &[("VREALM_KEY_PASSWORD", "synthetic passphrase")],
+        ));
+        let scope = root.path().join("state/default/default");
+        let before = ["scope.meta.json", "scope.keys.json", "exports.json"]
+            .map(|name| fs::read(scope.join(name)).unwrap());
+        if reload {
+            engine.load(&entry).await.unwrap();
+        }
+        assert!(
+            engine
+                .apply(ExecutionMode::Strict, OnDrift::Autofix)
+                .await
+                .is_err()
+        );
+        assert!(!scope.join("scope.key.age").exists());
+        assert!(!scope.join("resources").exists());
+        assert_eq!(
+            ["scope.meta.json", "scope.keys.json", "exports.json"]
+                .map(|name| fs::read(scope.join(name)).unwrap()),
+            before
+        );
+        assert_eq!(
+            sink.snapshot()
+                .iter()
+                .filter(|e| matches!(e, TelemetryEvent::Log { .. }))
+                .count(),
+            logs_before
+        );
+    }
+}

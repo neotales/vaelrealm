@@ -315,17 +315,17 @@ async fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<Exi
     )?;
     let outcome = async {
         let existing = ScopeKeyring::read(&backend, project, stage)?;
-        let chosen = if existing.is_some() {
-            env.explicit_provider()?.unwrap_or(KeyProviderKind::Age)
-        } else {
-            env.creation_provider()?
-        };
-        if chosen == KeyProviderKind::Age
-            && (existing.is_none() || identity_override.is_some()
-                || std::env::var_os("VREALM_AGE_IDENTITY").is_some()) {
-            ensure_age_identity(&args.dir, identity_override)?;
+        let existing_meta = backend.read_scope_meta(project, stage)?;
+        let existing_exports = backend.read_exports(project, stage)?;
+        if existing.is_none()
+            && (existing_meta.is_some() || existing_exports.is_some()
+                || !backend.list_resources(project, stage)?.is_empty()) {
+            return Err(io::Error::other("scope key is missing on an initialized scope; restore the original keyring").into());
         }
-        let mut meta = backend.read_scope_meta(project, stage)?.unwrap_or_else(|| json!({"kid": format!("dek-{}", now_unix())}));
+        // Preflight legacy exports before installing stateId, which changes how
+        // read_exports interprets the reserved member.
+        let exports = migration_exports(existing_exports)?;
+        let mut meta = existing_meta.unwrap_or_else(|| json!({"kid": format!("dek-{}", now_unix())}));
         let has_id = meta.get("stateId").is_some();
         let state_id = meta.get("stateId").and_then(Value::as_str).map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
@@ -338,8 +338,9 @@ async fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<Exi
             }
             (ring, active)
         } else {
-            if !backend.list_resources(project, stage)?.is_empty() {
-                return Err(io::Error::other("scope key is missing but resources exist; restore the original keyring").into());
+            let chosen = env.creation_provider()?;
+            if chosen == KeyProviderKind::Age {
+                ensure_age_identity(&args.dir, identity_override)?;
             }
             let provider = KeyProvider::new(chosen, &env, &args.dir, identity_override.as_deref())?;
             let dek = ScopeDek::generate()?;
@@ -351,7 +352,6 @@ async fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<Exi
             .insert("stateId".into(), json!(state_id));
         backend.write_scope_meta(project, stage, &meta)?;
         backend.write_scope_keyring(project, stage, &ring)?;
-        let exports = backend.read_exports(project, stage)?.unwrap_or_else(|| json!({}));
         backend.write_exports(project, stage, &exports)?;
         Ok::<_, Box<dyn StdError>>((state_id, active))
     }.await;
@@ -375,6 +375,17 @@ async fn init(identity_override: &Option<PathBuf>, args: InitArgs) -> Result<Exi
     println!("  scope     state/{project}/{stage}/scope.keys.json");
     println!("  entry     {}", entry.display());
     Ok(ExitCode::SUCCESS)
+}
+
+fn migration_exports(exports: Option<Value>) -> Result<Value> {
+    let exports = exports.unwrap_or_else(|| json!({}));
+    let map = exports.as_object().ok_or_else(|| {
+        io::Error::other("scope exports must be an object before stateId migration")
+    })?;
+    if map.contains_key("$stateId") {
+        return Err(io::Error::other("export name \"$stateId\" is reserved; rename the legacy export before migrating the scope").into());
+    }
+    Ok(exports)
 }
 
 fn ensure_age_identity(root: &Path, identity_override: &Option<PathBuf>) -> Result<()> {
@@ -441,6 +452,11 @@ async fn key(identity: &Option<PathBuf>, args: KeyArgs) -> Result<ExitCode> {
             .ok_or_else(|| io::Error::other("scope is not initialized"))?;
         let mut meta = backend.read_scope_meta(project, stage)?.unwrap_or_else(|| json!({"kid": "dek"}));
         let migrated = meta.get("stateId").is_none();
+        let exports = if migrated {
+            Some(migration_exports(backend.read_exports(project, stage)?)?)
+        } else {
+            None
+        };
         if migrated {
             if ring.entries.iter().any(|entry| entry.provider != KeyProviderKind::Age) {
                 return Err(io::Error::other("existing non-age keyring has no stateId; explicit rewrapping migration is required").into());
@@ -455,8 +471,7 @@ async fn key(identity: &Option<PathBuf>, args: KeyArgs) -> Result<ExitCode> {
         };
         let provider = KeyProvider::new(kind, &env, &root, identity.as_deref())?;
         ring.entries.push(provider.wrap(&context, &dek).await?);
-        if migrated {
-            let exports = backend.read_exports(project, stage)?.unwrap_or_else(|| json!({}));
+        if let Some(exports) = exports {
             backend.write_scope_meta(project, stage, &meta)?;
             backend.write_exports(project, stage, &exports)?;
         }

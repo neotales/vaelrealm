@@ -65,6 +65,78 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn empty_age_apply_persists_key_before_exports_and_remains_reloadable() {
+    let mut f = Fixture::new();
+    f.load("realm.export({ name: 'empty' });").await;
+    f.apply().await;
+    assert!(f.backend().read_scope_key("test", "dev").unwrap().is_some());
+    f.load("realm.export({ name: 'empty' });").await;
+    f.apply().await;
+    assert_eq!(
+        f.backend().read_exports("test", "dev").unwrap(),
+        Some(json!({"name": "empty"}))
+    );
+}
+
+#[tokio::test]
+async fn explicitly_injected_non_age_key_survives_module_reload() {
+    use vrealm_js::UnlockedEngineConfig;
+    use vrealm_state::{
+        KeyProvider, KeyProviderKind, ProviderEnvironment, ScopeDek, ScopeKeyContext, ScopeKeyring,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let backend = LocalFsBackend::new(root.path());
+    let dek = ScopeDek::generate().unwrap();
+    let env = ProviderEnvironment::from_pairs([("VREALM_KEY_GCM".into(), "03".repeat(32))]);
+    let provider = KeyProvider::new(KeyProviderKind::Gcm, &env, root.path(), None).unwrap();
+    let entry = provider
+        .wrap(
+            &ScopeKeyContext {
+                project: "test",
+                stage: "dev",
+                state_id: None,
+            },
+            &dek,
+        )
+        .await
+        .unwrap();
+    backend
+        .write_scope_keyring(
+            "test",
+            "dev",
+            &ScopeKeyring {
+                entries: vec![entry],
+                ..ScopeKeyring::default()
+            },
+        )
+        .unwrap();
+    backend
+        .write_scope_meta("test", "dev", &json!({"kid": "injected"}))
+        .unwrap();
+    let mut engine = VrealmEngine::with_scope_key(UnlockedEngineConfig {
+        project: "test".into(),
+        stage: "dev".into(),
+        state_root: root.path().into(),
+        dek,
+        kid: "injected".into(),
+        telemetry_sink: Arc::new(InMemoryTelemetrySink::new(32)),
+    })
+    .unwrap();
+    let entry = root.path().join("entry.ts");
+    fs::write(&entry, r#"import { realm } from 'vael:realm';
+        realm.resource("thing", { type: "test", inputs: { secret: realm.secret("synthetic secret") },
+            create() { return { outputs: { id: "stable" } }; } });"#).unwrap();
+    for _ in 0..2 {
+        engine.load(&entry).await.unwrap();
+        engine
+            .apply(ExecutionMode::Strict, OnDrift::Autofix)
+            .await
+            .unwrap();
+    }
+    assert!(!root.path().join("state/test/dev/scope.key.age").exists());
+}
+
+#[tokio::test]
 async fn failed_delete_retains_record_and_reports_error() {
     let mut f = Fixture::new();
     f.load(

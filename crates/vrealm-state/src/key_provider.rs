@@ -281,8 +281,54 @@ impl ProviderEnvironment {
     }
 
     /// For new scopes only: explicit selection, then discovery order, then age.
+    /// Any requested but incomplete provider configuration fails closed, even
+    /// when another provider could otherwise be selected.
     pub fn creation_provider(&self) -> Result<KeyProviderKind, StateError> {
-        Ok(self.explicit_provider()?.unwrap_or_else(|| {
+        let explicit = self.explicit_provider()?;
+        for kind in ORDER {
+            let names: &[&str] = match kind {
+                KeyProviderKind::Age => &["VREALM_AGE_IDENTITY", "VREALM_AGE_RECIPIENTS"],
+                KeyProviderKind::Password => &["VREALM_KEY_PASSWORD", "VREALM_KEY_PASSWORD_FILE"],
+                KeyProviderKind::Gcm => &["VREALM_KEY_GCM", "VREALM_KEY_GCM_FILE"],
+                KeyProviderKind::AwsKms => &[
+                    "VREALM_AWS_KMS_KEY_ID",
+                    "AWS_REGION",
+                    "AWS_ENDPOINT_URL",
+                    "AWS_ACCESS_KEY_ID",
+                    "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN",
+                ],
+                KeyProviderKind::AzureKv => &[
+                    "VREALM_AZURE_KV_KEY_URL",
+                    "VREALM_AZURE_KV_TOKEN",
+                    "VREALM_AZURE_KV_ALG",
+                ],
+                KeyProviderKind::GcpKms => &[
+                    "VREALM_GCP_KMS_KEY_NAME",
+                    "VREALM_GCP_KMS_TOKEN",
+                    "VREALM_GCP_KMS_ENDPOINT",
+                ],
+            };
+            let requested = names.iter().any(|name| self.0.contains_key(*name));
+            if !requested && (explicit != Some(kind) || kind == KeyProviderKind::Age) {
+                continue;
+            }
+            let complete = match kind {
+                KeyProviderKind::Age => {
+                    self.optional("VREALM_AGE_IDENTITY").is_some()
+                        || self.optional("VREALM_AGE_RECIPIENTS").is_some()
+                }
+                KeyProviderKind::AwsKms => cloud::aws_creation_complete(self)?,
+                _ => self.configured(kind),
+            };
+            if !complete {
+                return Err(StateError::NoKeyProvider(format!(
+                    "incomplete {kind} creation configuration; set {}",
+                    kind.unlock_help(),
+                )));
+            }
+        }
+        Ok(explicit.unwrap_or_else(|| {
             ORDER
                 .into_iter()
                 .find(|kind| self.configured(*kind))
