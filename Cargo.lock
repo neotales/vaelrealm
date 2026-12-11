@@ -2401,18 +2401,18 @@ dependencies = [
 
 [[package]]
 name = "neotales-env"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b95e8aef48ce602ad0bedfbfff775233487e1a56367a00897bcca67f47d0c45b"
+checksum = "61b683cd53b2a75d875104de380d8eeed5b546af7f0ad96f9c9ffbbffac04f04"
 dependencies = [
  "indexmap",
 ]
 
 [[package]]
 name = "neotales-gotmpl"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a08406b6043f4ecea269cd4ef3e7e59a303cf7b0bb9a9d0d08ef9a5ae5187ee"
+checksum = "bb72c81f424a63234401f7b466c2f5c7bd0bbd515e0cc1c9f94fdc85d909df18"
 
 [[package]]
 name = "neotales-keepass"
@@ -2464,15 +2464,15 @@ checksum = "620c549f75d1c9fe0494f69cc228db787cd255383cd30a71eecfbf989531c9db"
 
 [[package]]
 name = "neotales-sprig"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43d8b07359cab22318439af9da297a1a17b9b86dda33e4b23c4f91f840709cd"
+checksum = "b1578f1544288d9c44149c7080336d44a327cc687d8adb5be4eb6340a7949a2d"
 
 [[package]]
 name = "neotales-ssh"
-version = "0.0.0-alpha.5"
+version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d8440d0dc37c3ad30c7dff0559d1f4325efc119dbdc5fe0d4a86171994f4a10"
+checksum = "eecf6c2d8c9e9c6f51bf179d17f40ddaa029dbe3dadc683b202da0f5566872e4"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -2557,9 +2557,9 @@ dependencies = [
 
 [[package]]
 name = "neotales-x509"
-version = "0.0.0-alpha.6"
+version = "0.0.0-alpha.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a74d842c34e1eb7f2df6a52198523cd51d2167d10e16c999c4baceb5360981e7"
+checksum = "5ed27542403e8982e06b81619ae54b3564d4c6d23486123b04aa4544fe69f6bb"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -2748,9 +2748,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -4851,6 +4851,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+
+[[package]]
 name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4979,9 +4985,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-builtins"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9178354eeed0af03a638fddbcc9e3a685fa2f759cf488b27b857e353a7eb0b6e"
+checksum = "744f4b6ca2895886a21dfd37c38868fb2ab2f1b8043edb9d7a154b2eb23c5b1e"
 dependencies = [
  "getrandom 0.4.4",
  "unicode-general-category",
@@ -4990,14 +4996,15 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-lite-core"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "898b9002b4a6cab44591979a97184f3c75572fdbecf95f07456a3838dcdbd947"
+checksum = "60a8d967dca3a356a3cf9ec615d7e3bb67dd9d13b053a74d5368d42bce98bdfd"
 dependencies = [
  "rquickjs",
  "serde_json",
  "thiserror",
  "tokio",
+ "unicode-segmentation",
  "url",
  "vaeljs-builtins",
  "vaeljs-manifest",
@@ -5011,9 +5018,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-manifest"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01221f3f8a75fbadf01b1e9617450c258c8e4a1113cd99fb4c45bc512db5e72e"
+checksum = "1450645d3da731e21ec4c986f1ea92618c72c9dedca48bc65fcbc5d2f342c631"
 dependencies = [
  "glob",
  "semver",
@@ -5025,9 +5032,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-module-policy"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fb514f779be0d7f803ccd3bc221cb6bc2462993400a2bc4cef45b4beb4b9cf3"
+checksum = "52c79b475e2c2abd2d1c94bd573f0e6d5eea7c38d7f736ff51134d81c4196eeb"
 dependencies = [
  "deno_ast",
  "swc_ecma_visit",
@@ -5036,14 +5043,15 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-node-core"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06709a6744dbd287e8b9cb33ad2877aafcd2ea2e9d54cba7e0412677dacfb90f"
+checksum = "676d89b11ead1d24f41917e4102e0ee6ed731e322ef73f8836c77c717203f708"
 dependencies = [
  "base64 0.23.1",
  "brotli",
  "crc32fast",
  "flate2",
+ "idna",
  "thiserror",
  "url",
  "vaeljs-std",
@@ -5052,9 +5060,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-npm"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521e85d6df848d3007162cb4c517cd542676b63e4ffaf9266e8bb108384da770"
+checksum = "0d394408c943f0d602443453f0367f361c92d127721b047fae96647a27362e14"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -5073,9 +5081,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-remote"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14e11e9afe2711534c8d7e6702b50d2e398d0d37933dcdaf721b1f167ccdc273"
+checksum = "1eb3513c0af83c30b4a943b79e7b5e292085f02291f02bc85635b7eafa51cbd3"
 dependencies = [
  "httpdate",
  "semver",
@@ -5090,15 +5098,16 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-std"
-version = "0.0.0-alpha.13"
+version = "0.0.0-alpha.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afd788e6d753c529272cdbb946c9489caa43f21c1b986816abd47843ab2cc85e"
+checksum = "43d8b2913f65560dbfa575be4bfeb447ab06cdcf31c098836fe291950ddeda0e"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
  "bcrypt",
  "blake2 0.11.0",
  "blake3",
+ "brotli",
  "cbc",
  "dom_query",
  "flate2",
@@ -5113,6 +5122,8 @@ dependencies = [
  "neotales-sprig",
  "neotales-ssh",
  "pbkdf2",
+ "rustls",
+ "rustls-pki-types",
  "scrypt",
  "serde",
  "serde_json",
@@ -5120,6 +5131,7 @@ dependencies = [
  "thiserror",
  "ureq 2.12.1",
  "url",
+ "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
  "zeroize",
  "zstd",
