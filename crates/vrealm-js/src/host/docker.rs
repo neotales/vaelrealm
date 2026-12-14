@@ -351,10 +351,7 @@ fn create_options(value: &Value) -> Result<ContainerCreateOptions, HostError> {
         .and_then(Value::as_str)
         .ok_or_else(|| HostError::type_error("createContainer requires an `image`"))?
         .to_owned();
-    let mut options = ContainerCreateOptions {
-        image,
-        ..ContainerCreateOptions::default()
-    };
+    let mut options = ContainerCreateOptions::new(image);
     if let Some(name) = object.get("name").and_then(Value::as_str) {
         options.name = Some(name.to_owned());
     }

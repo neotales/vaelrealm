@@ -112,7 +112,7 @@ async fn run(
                 )
                 .await
                 .map_err(|e| db_error(state, &e))?;
-            let rows: Vec<_> = rows.iter().map(row_to_json).collect();
+            let rows: Vec<_> = rows.iter().map(row_to_json).collect::<Result<_, _>>()?;
             Ok(json_to_host(&serde_json::json!({ "rows": rows })))
         } else {
             // The driver's restricted execute grammar excludes database/login

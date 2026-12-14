@@ -156,10 +156,7 @@ async fn run(
         // PostgreSQL enforces read-only semantics, including CTEs and functions;
         // never infer safety from a SQL prefix.
         let mut transaction = session
-            .begin_async(TxOptions {
-                read_only: Some(true),
-                ..TxOptions::default()
-            })
+            .begin_async(TxOptions::new().with_read_only(Some(true)))
             .await
             .map_err(|error| db_error(state, &error))?;
         let fetched = transaction
@@ -172,7 +169,7 @@ async fn run(
             .map_err(|error| db_error(state, &error));
         fetched.and_then(|rows| {
             rollback?;
-            let rows: Vec<Value> = rows.iter().map(row_to_json).collect();
+            let rows: Vec<Value> = rows.iter().map(row_to_json).collect::<Result<_, _>>()?;
             Ok(json_to_host(&serde_json::json!({ "rows": rows })))
         })
     } else {
@@ -363,16 +360,16 @@ fn parameter(value: &Value) -> Result<Parameter, HostError> {
     parameter.map_err(|error| HostError::with_code("SQL_PARAM", error.to_string()))
 }
 
-fn row_to_json(row: &Row) -> Value {
+fn row_to_json(row: &Row) -> Result<Value, HostError> {
     let mut map = serde_json::Map::new();
     for (name, value) in row.columns() {
-        map.insert(name.to_owned(), db_value_to_json(value));
+        map.insert(name.to_owned(), db_value_to_json(value)?);
     }
-    Value::Object(map)
+    Ok(Value::Object(map))
 }
 
-fn db_value_to_json(value: &DbValue) -> Value {
-    match value {
+fn db_value_to_json(value: &DbValue) -> Result<Value, HostError> {
+    Ok(match value {
         DbValue::Null(_) => Value::Null,
         DbValue::Bool(flag) => Value::Bool(*flag),
         DbValue::I64(integer) => Value::from(*integer),
@@ -395,7 +392,13 @@ fn db_value_to_json(value: &DbValue) -> Value {
         DbValue::Json(text) => {
             serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()))
         }
-    }
+        _ => {
+            return Err(HostError::with_code(
+                "SQL_VALUE",
+                "unsupported database value type",
+            ));
+        }
+    })
 }
 
 fn db_error(state: &RealmHostState, error: &impl std::fmt::Display) -> HostError {

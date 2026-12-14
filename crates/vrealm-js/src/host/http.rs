@@ -342,10 +342,7 @@ async fn execute(state: &RealmHostState, spec: &RequestSpec) -> Result<Value, Ho
 
     let policy = RetryPolicy::new(
         spec.max_attempts.max(1),
-        Delay::Exponential {
-            base: Duration::from_millis(100),
-            max: Duration::from_secs(5),
-        },
+        Delay::exponential(Duration::from_millis(100), Duration::from_secs(5)),
     )
     .map_err(|_| HostError::with_code("HTTP_INVALID", "maxRetries is out of range"))?;
 
