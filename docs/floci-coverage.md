@@ -2,7 +2,7 @@
 title: Floci provider coverage
 description: Live-verified AWS, Azure and GCP resource surfaces and remaining Floci emulator gaps.
 visibility: public
-updated: 2026-12-10
+updated: 2026-12-15
 tags: [vaelrealm, floci, aws, azure, gcp, testing]
 ---
 
@@ -10,7 +10,7 @@ tags: [vaelrealm, floci, aws, azure, gcp, testing]
 
 Vaelrealm live-tests **28 AWS resources** against `floci/floci`,
 **17 Azure resources** against `floci/floci-az:0.18.0`, and
-**16 of 19 implemented GCP resources** against `floci/floci-gcp`.
+**18 of 19 implemented GCP resources** against `floci/floci-gcp`.
 Counts combine the original lifecycle suites with Wave 2; shared fixtures count once.
 This qualifies the narrow resource surfaces below, not every API in each service,
 production AWS authentication, or complete upstream feature parity.
@@ -50,7 +50,7 @@ The floating tag can change; each run prints its resolved image ID.
 |-------|-----------------------------:|---------------------------:|-------------------------------------------------|
 | AWS   |            approximately 160 |                         28 | 28 resources                                    |
 | Azure |          39 overview entries |                         18 | 17 resources; custom roleDefinition unsupported |
-| GCP   |          30 overview entries |                         19 | 16 resources; 3 emulator REST gaps              |
+| GCP   |          30 overview entries |                         19 | 18 resources; 1 emulator REST gap               |
 
 These are overview snapshots, not contractual operation counts. Compound services,
 API variants and navigation-only entries make totals ambiguous. Every implemented
@@ -145,9 +145,10 @@ these narrow resource surfaces, not complete Azure APIs.
 
 [`floci_gcp_live_e2e.rs`](../crates/vrealm-js/tests/floci_gcp_live_e2e.rs)
 and [`floci_gcp_w2_live_e2e.rs`](../crates/vrealm-js/tests/floci_gcp_w2_live_e2e.rs)
-cover **19 implemented resources**, of which **16 are live-verified**. The original
-suite pins 0.13.0 with a latest fallback; Wave 2 resolves latest and reports its
-version and digest. The REST quirks below were verified on 0.14.0.
+cover **19 implemented resources**, of which **18 are live-verified**. The original
+suite requires 0.13.0 without a fallback; Wave 2 resolves latest and reports its
+version and digest. Cloud DNS is live-verified on latest (0.16.0), while the
+baseline retains explicit assertions for the older image's REST gaps.
 
 | Service / resource                                                                                                                                                                                    | Provider status | Live status                                           | Limits                                                                                                                                                    |
 |-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|-------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -164,11 +165,12 @@ version and digest. The REST quirks below were verified on 0.14.0.
 | Cloud Scheduler / `schedulerJob`                                                                                                                                                                      | Partial         | **Live Floci Tested**                                 | Pub/Sub targets only.                                                                                                                                     |
 | Resource Manager / `project`                                                                                                                                                                          | Partial         | **Live Floci Tested**                                 | Explicit `apiVersion: "v1"` for Floci; destroy requests soft deletion.                                                                                    |
 | Cloud Tasks / `tasksQueue`                                                                                                                                                                            | Partial         | **Not live-qualified — emulator quirk**               | Published 0.13.0 and tested latest/0.14.0 expose gRPC only; REST queue POST returns 404.                                                                  |
-| Cloud DNS / `dnsZone`, `dnsRecordSet`                                                                                                                                                                 | Partial         | **Not live-qualified — emulator quirk (2 resources)** | On 0.14.0, REST zone and rrset POSTs hit the GCS XML catch-all: 400, `uploadId is required`. Neither counts as a successful lifecycle.                    |
+| Cloud DNS / `dnsZone`, `dnsRecordSet` | Partial | **Live Floci Tested (2 resources)** | Latest (0.16.0): zone description and record TTL/data update/drift, missing-object recovery, and dependent record-before-zone destroy. Zone PATCH operations are unwrapped; pending operations fail closed. Pinned 0.13.0 still returns the GCS XML catch-all 400. |
 | Firestore, Datastore, Cloud Logging, STS, Managed Kafka, Cloud SQL, Cloud Monitoring, Service Usage, Firebase Auth/Identity Platform, Eventarc, IAM Credentials, Cloud Billing, Cloud Billing Budgets | Missing         | Untested                                              | Advertised families; data-plane and stub behavior varies by service.                                                                                      |
 
-The REST gaps affecting three resources are asserted explicitly, not silently skipped or counted as
-successful lifecycles. KMS retention and project soft deletion are checked as such,
+The remaining Cloud Tasks REST gap and pinned 0.13.0 DNS limitation are asserted
+explicitly, not silently skipped or counted as successful lifecycles.
+KMS retention and project soft deletion are checked as such,
 not misreported as physical erasure. See the [GCP provider limits](../providers/gcp/README.md).
 
 ## Sources

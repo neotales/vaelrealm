@@ -12,7 +12,7 @@ readme = "README.md"
 [dependencies]
 vrealm-core = { path = "../vrealm-core" }
 vrealm-state = { path = "../vrealm-state" }
-vaeljs-lite-core = { version = "0.0.0-alpha.18", features = [
+vaeljs-lite-core = { version = "0.0.0-alpha.19", features = [
     "tokio-reactor",
     "typescript",
     "remote",
@@ -25,7 +25,7 @@ neotales-dbapi = "0.1.1"
 neotales-dbapi-postgres = "0.1.1"
 neotales-dbapi-mssql = "0.1.1"
 neotales-ssh = "0.1.0"
-neotales-vaults = { version = "0.0.0-alpha.4", features = [
+neotales-vaults = { version = "0.1.1", features = [
     "local-json",
     "age-json",
     "aws",

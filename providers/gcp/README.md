@@ -74,7 +74,10 @@ For loopback Floci, GKE explicitly uses its `/container/v1` route prefix;
 production and HTTPS custom endpoints use canonical `/v1` paths.
 
 DNS records require trailing-dot names and explicit zone dependencies. Destroy
-records before zones. DNS REST is still unavailable in the tested latest image.
+records before zones. Both DNS resources are live-verified on `floci/floci-gcp:latest`
+(0.16.0). Zone PATCH returns an operation: completed operations are unwrapped to
+their new zone value; pending or malformed operations fail closed rather than
+persisting an operation identity as zone state.
 Scheduler supports Pub/Sub targets only; target `data` is base64, not a secret.
 Use a fully qualified topic name for scheduler targets.
 
@@ -121,13 +124,13 @@ gcp.project("dev.project", {
 
 ## Live qualification
 
-Published `0.13.0` and the tested `latest` (`0.14.0`) do **not** implement
+Published `0.13.0` and the previously tested `0.14.0` do **not** implement
 Cloud Tasks REST (`POST /v2/.../queues` returns 404; Tasks is gRPC-only).
-Cloud DNS REST is also absent: zone POST incorrectly reaches the GCS XML upload
-catch-all and returns 400, `uploadId is required`. `tasksQueue` and `dnsZone`
-match current upstream REST controllers but are **not live-qualified**; do not use
-them with these published images. The test explicitly asserts and reports these
-limitations, rather than silently counting skipped lifecycle coverage as success.
+Cloud DNS REST is absent in pinned `0.13.0`: zone POST reaches the GCS XML upload
+catch-all and returns 400, `uploadId is required`. The baseline asserts that old
+limitation; Wave 2 now qualifies `dnsZone` and `dnsRecordSet` against `latest`
+(0.16.0) through full lifecycles. In total, **18 of 19 implemented resources**
+are live-verified; `tasksQueue` remains unqualified.
 
 Run the non-skipping integration test (requires Docker and registry access):
 
@@ -136,7 +139,7 @@ cargo test -p vrealm-js --test floci_gcp_live_e2e -- --nocapture
 TMPDIR="$PWD/target/tmp" cargo test -p vrealm-js --test floci_gcp_w2_live_e2e -- --nocapture
 ```
 
-It pulls `floci/floci-gcp:0.13.0` (falls back to `latest` only if pulling fails),
+The baseline requires `floci/floci-gcp:0.13.0` (no mutable-tag fallback),
 reports the digest, publishes an ephemeral loopback port and owns a Drop cleanup
 guard. Each supported mutable resource is checked independently through load, plan, create,
 no-op, local update, out-of-band drift, autofix and teardown, including direct REST
@@ -153,9 +156,10 @@ complete API responses. Volatile timestamps, operation type tags and unmanaged
 defaults are deliberately excluded from drift comparison.
 
 The wave 2 target includes the complete baseline test above, plus a second
-scoped container pulled from `latest` (verified **0.14.0**, digest
-`sha256:30ebee6fd89537e7be300a2d0111549c6c8a8bae5a3284ec95397db700d1f760`).
-It qualifies custom roles, service-account keys, Cloud Run, Functions and GKE
+scoped container pulled from `latest` (verified **0.16.0**, digest
+`sha256:0c739d6decbd18119713e3945c313a1b5bb409ff8aa872a5c11162912e63a921`).
+It qualifies DNS zones and record sets, custom roles, service-account keys,
+Cloud Run, Functions and GKE
 through plan/create/no-op/change/drift/autofix/destroy, and missing-object recovery
 for deletable new resources except soft-deleted roles. Keys use rotation and
 out-of-band deletion rather than a nonexistent update API; persisted outputs
@@ -167,9 +171,10 @@ backends, not a test HTTP stub. Without them Floci attempts nested Docker/k3s
 and a socket-less fixture fails operations. No Docker socket is mounted, no
 workload image is pulled, and no Kubernetes control plane or function code is
 executed. Functions accepts storage-source metadata without validating a source
-archive; this is not build/deployment qualification. Both DNS zone and record
-POSTs on latest are explicitly asserted to return the known GCS XML catch-all
-400 (`uploadId is required`); **latest has not fixed the DNS REST route**.
+archive; this is not build/deployment qualification. DNS checks independently
+verify zone description and record TTL/data changes, drift repair and missing-object
+recovery. A declared dependency verifies record deletion before parent-zone
+deletion; both remote resources are confirmed absent after destroy.
 
 All reads use GET and work in plan/drift. HTTPS custom origins require a token;
 unauthenticated HTTP is limited to exact loopback hosts. Timeouts may leave remote

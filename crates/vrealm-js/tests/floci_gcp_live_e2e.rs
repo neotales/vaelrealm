@@ -89,18 +89,8 @@ struct Case {
 #[tokio::test]
 async fn floci_gcp_live_full_lifecycle() {
     // Print the immutable digest rather than treating a mutable tag as identity.
-    let pinned = "floci/floci-gcp:0.13.0";
-    let pull = docker(&["pull", pinned]);
-    let image = if pull.status.success() {
-        pinned
-    } else {
-        eprintln!(
-            "Pinned image pull failed: {}",
-            String::from_utf8_lossy(&pull.stderr)
-        );
-        docker_ok(&["pull", "floci/floci-gcp:latest"]);
-        "floci/floci-gcp:latest"
-    };
+    let image = "floci/floci-gcp:0.13.0";
+    docker_ok(&["pull", image]);
     println!("image: {image}");
     let digest = docker_ok(&[
         "image",
@@ -168,9 +158,8 @@ async fn floci_gcp_live_full_lifecycle() {
         "Review Floci-GCP v3 support and qualify it"
     );
     println!("QUIRK Resource Manager v3 GET: {v3}; qualifying explicit apiVersion=v1");
-    // These routes exist in current upstream source, but not in the published
-    // 0.13.0 image (also checked manually against latest/0.14.0). Fail if the
-    // known limitation changes so the service must be fully qualified then.
+    // These routes are absent in pinned 0.13.0. DNS on latest is qualified
+    // separately in the wave 2 suite; never fall back to that mutable image here.
     for (name, path, body, expected_status) in [
         (
             "tasksQueue",

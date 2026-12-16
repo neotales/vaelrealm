@@ -10,6 +10,16 @@ export function dnsZone(fqn: string, props: DnsZoneProps) {
     service: "dns", path, fields: ["dnsName", "description"], replace: ["dnsName"],
     create: (p) => ({ path: collection(p), json: { name: p.name, dnsName: p.dnsName, description: p.description } }),
     update: (p) => ({ json: { description: p.description } }),
+    normalize(json) {
+      // Zone PATCH returns an Operation, not the ManagedZone itself. Never
+      // persist the operation ID as the zone identity or lose managed fields.
+      if (json.kind !== "dns#operation")
+        return json;
+      const context = json.zoneContext as { newValue?: Record<string, unknown> } | undefined;
+      if (String(json.status).toLowerCase() !== "done" || !context?.newValue)
+        throw new Error("GCP DNS zone update did not return a completed zone operation");
+      return context.newValue;
+    },
   });
 }
 

@@ -146,36 +146,30 @@ async fn floci_gcp_w2_live_full_lifecycle() {
     println!(
         "QUIRK Cloud Run/GKE use native emulator mock mode: metadata lifecycle only, no workload execution or nested Docker"
     );
-    // Fail loudly when routing changes: DNS must then get full lifecycle coverage.
-    for (name, path, body) in [
-        (
-            "dnsZone",
-            "/dns/v1/projects/live-test/managedZones",
-            json!({"name":"probe","dnsName":"live.example.","description":"probe"}),
-        ),
-        (
-            "dnsRecordSet",
-            "/dns/v1/projects/live-test/managedZones/probe/rrsets",
-            json!({"name":"www.live.example.","type":"A","ttl":60,"rrdatas":["192.0.2.1"]}),
-        ),
-    ] {
-        let r = client
-            .post(format!("{base}{path}"))
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 400, "Requalify {name}: DNS route changed");
-        assert!(r.text().await.unwrap().contains("uploadId is required"));
-        println!(
-            "UNSUPPORTED latest {name}: POST {path} returns 400 (GCS XML upload catch-all: uploadId is required)"
-        );
-    }
     copy_tree(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../providers/gcp"),
         &fixture.root.join("providers/gcp"),
     );
     let cases = vec![
+        Case {
+            name: "dnsZone",
+            declaration: r#"gcp.dnsZone("test/main", { ...local, name: "live-zone", dnsName: "live.example.", description: "one" });"#,
+            path: "/dns/v1/projects/live-test/managedZones/live-zone",
+            field: "description",
+            expected: json!("two"),
+            drift_method: "PATCH",
+            drift_body: json!({"description":"drift"}),
+        },
+        Case {
+            name: "dnsRecordSet",
+            declaration: r#"gcp.dnsZone("test/parent", { ...local, name: "record-zone", dnsName: "live.example.", description: "records" });
+gcp.dnsRecordSet("test/main", { ...local, dependsOn: ["test/parent"], managedZone: "record-zone", name: "www.live.example.", type: "A", ttl: 60, rrdatas: ["192.0.2.1"] });"#,
+            path: "/dns/v1/projects/live-test/managedZones/record-zone/rrsets/www.live.example./A",
+            field: "ttl",
+            expected: json!(120),
+            drift_method: "PATCH",
+            drift_body: json!({"name":"www.live.example.","type":"A","ttl":30,"rrdatas":["192.0.2.3"]}),
+        },
         Case {
             name: "iamRole",
             declaration: r#"gcp.iamRole("test/main", { ...local, name: "liveRole", title: "one", includedPermissions: ["storage.buckets.get"] });"#,
@@ -228,13 +222,17 @@ async fn floci_gcp_w2_live_full_lifecycle() {
             telemetry_sink: Arc::new(InMemoryTelemetrySink::new(256)),
         })
         .unwrap();
-        assert_eq!(engine.load(&entry).await.unwrap().resources.len(), 1);
+        let count = engine.load(&entry).await.unwrap().resources.len();
         let plan = engine
             .plan(ExecutionMode::Strict, OnDrift::Autofix)
             .await
             .unwrap();
-        assert_eq!(plan.actions.len(), 1);
-        assert!(matches!(plan.actions[0].action, PlanAction::Create));
+        assert_eq!(plan.actions.len(), count);
+        assert!(
+            plan.actions
+                .iter()
+                .all(|step| matches!(step.action, PlanAction::Create))
+        );
         assert_eq!(
             client
                 .get(format!("{base}{}", case.path))
@@ -251,7 +249,7 @@ async fn floci_gcp_w2_live_full_lifecycle() {
                 .unwrap()
                 .applied
                 .len(),
-            1
+            count
         );
         assert!(
             engine
@@ -263,7 +261,14 @@ async fn floci_gcp_w2_live_full_lifecycle() {
             "{} reapply",
             case.name
         );
-        fs::write(&entry, source.replace("\"one\"", "\"two\"")).unwrap();
+        fs::write(
+            &entry,
+            source
+                .replace("\"one\"", "\"two\"")
+                .replace("ttl: 60", "ttl: 120")
+                .replace("192.0.2.1", "192.0.2.2"),
+        )
+        .unwrap();
         engine.load(&entry).await.unwrap();
         assert!(
             engine
@@ -290,7 +295,12 @@ async fn floci_gcp_w2_live_full_lifecycle() {
         let drift_path = if case.name == "gkeCluster" {
             format!("{}:setResourceLabels", case.path)
         } else {
-            format!("{}?updateMask={}", case.path, case.field)
+            let mask = if case.name == "dnsRecordSet" {
+                "ttl,rrdatas"
+            } else {
+                case.field
+            };
+            format!("{}?updateMask={mask}", case.path)
         };
         let mut drift_body = case.drift_body;
         if case.name == "gkeCluster" {
@@ -317,6 +327,12 @@ async fn floci_gcp_w2_live_full_lifecycle() {
             wire(&client, &base, "GET", case.path, Value::Null).await[case.field],
             case.expected
         );
+        if case.name == "dnsRecordSet" {
+            assert_eq!(
+                wire(&client, &base, "GET", case.path, Value::Null).await["rrdatas"],
+                json!(["192.0.2.2"])
+            );
+        }
         assert!(
             engine
                 .apply(ExecutionMode::Strict, OnDrift::Autofix)
@@ -342,7 +358,21 @@ async fn floci_gcp_w2_live_full_lifecycle() {
                 case.expected
             );
         }
-        assert_eq!(engine.destroy().await.unwrap().records_removed, 1);
+        assert_eq!(engine.destroy().await.unwrap().records_removed, count);
+        if case.name == "dnsRecordSet" {
+            assert_eq!(
+                client
+                    .get(format!(
+                        "{base}/dns/v1/projects/live-test/managedZones/record-zone"
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404,
+                "destroy must delete the record before its parent zone"
+            );
+        }
         if case.name == "iamRole" {
             assert_eq!(
                 wire(&client, &base, "GET", case.path, Value::Null).await["deleted"],
