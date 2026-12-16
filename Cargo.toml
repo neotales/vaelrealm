@@ -13,6 +13,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 authors = ["Neotales", "x0craft"]
+repository = "https://github.com/vaelworks/vaelrealm"
 
 [workspace.dependencies]
 neotales-age = "0.1.0"

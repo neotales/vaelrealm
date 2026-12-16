@@ -1,7 +1,7 @@
 # Docker provider
 
 Import `dockerProvider` from `./providers/docker/mod.ts` (or
-`gh:neotales/vaelrealm@dev/providers/docker/mod.ts`). The Rust host supplies
+`gh:vaelworks/vaelrealm@dev/providers/docker/mod.ts`). The Rust host supplies
 `vael:realm/docker`; Docker must be available locally or through `host`.
 
 ```ts
