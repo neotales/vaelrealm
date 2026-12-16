@@ -4823,9 +4823,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-builtins"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a00561cdf9c73a22b1bb9b0c73c02ff4c17ea0d521544181c1e3029ccd513e3"
+checksum = "1dc36d86a1b60ff82ea1570a50545db467932fe2442b31e5943aa8fab6b10107"
 dependencies = [
  "getrandom 0.4.4",
  "tracing",
@@ -4836,9 +4836,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-ffi"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bdbc5f0e882cdde84461c0f992e5bb1633876fa373219ed20e89cde1c929b3e"
+checksum = "6dfa24a873dc3f6cca3cc7b2491029544c948a12ad3061955319cf8297acde62"
 dependencies = [
  "libffi",
  "libloading",
@@ -4846,9 +4846,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-lite-core"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf10d9888de93e6029d7599084667895f4b37691cfa8367cc6c493b886989983"
+checksum = "ced518f7697ffbc854189aedeffbf756fa4b586c28792346b73ad0656c0481bb"
 dependencies = [
  "base64 0.23.1",
  "rustls",
@@ -4875,9 +4875,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-manifest"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2631cdbc0fcda1f728a5542c5d1f71d3cec6c06c28c5879a9303f801dee48e53"
+checksum = "39589fd38aba16b022a47777c2e9162ed7e13cdf310bf713bc9df3ece4dac088"
 dependencies = [
  "glob",
  "semver",
@@ -4889,9 +4889,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-module-policy"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e909aea7ac55818887bca441c91b788caa52c9984f3950ff04045a5395ad8d98"
+checksum = "20eb64bc245e7c441f32e9cc8bd493ae78d9a27bc13f88a6cff6ef9dc371dc46"
 dependencies = [
  "deno_ast",
  "swc_ecma_visit",
@@ -4900,9 +4900,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-node-core"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d1e97d8b099ebbb39ef2ecd548db04e5bb6fc495cf2fc9165347b02769560bd"
+checksum = "566979c60bdf67afa926859b239a12679142a9145bd3faa9b15be95f2d8eba24"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -4942,9 +4942,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-npm"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3975f2f150c2d5edcc17322a5bbe86c1415182c385e53518d7bd597b3e4919df"
+checksum = "03cbf17204564757b89c1c4fbfc55f31bfd08439f55621f1f8500f27fd66aa7c"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -4974,9 +4974,9 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-remote"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af7406d223c6d49d71dbd71cb5b5f0bf3037a7ae5444306264b400c4e2e62c80"
+checksum = "564e5bfaa07f6f40ca7fdbe9fcde5e653374e94cb174bd9a01d09d574be4caf4"
 dependencies = [
  "httpdate",
  "rustls",
@@ -5003,18 +5003,18 @@ dependencies = [
 
 [[package]]
 name = "vaeljs-sqlite"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7940ac9003e3ecd7b978d1612633cc3c091faec59ed6ab64f96fba0f9dc8b06a"
+checksum = "bbbc30860b6022e8f890661073673c16544564437249e70548abf3773aeb3dac"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "vaeljs-std"
-version = "0.0.0-alpha.19"
+version = "0.0.0-alpha.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c76261a49bb4f4bc2e836c87057836e95972abad7a5c9e01f2133570f261ed9"
+checksum = "218469b03c554fb734784ba61dad04d485b1d495937fd993800959e22b3fb6ba"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
